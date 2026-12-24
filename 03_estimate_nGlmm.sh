@@ -3,7 +3,7 @@
 # GRM, one row per phenotype in a csv. extractNglmm.R is on the slim image's
 # PATH; it prints a line "Nglmm <value>" and writes no files.
 
-source ./run_container.sh
+source "$(dirname "${BASH_SOURCE[0]}")/run_container.sh"
 
 POSITIONAL_ARGS=()
 
@@ -79,8 +79,7 @@ while [[ $# -gt 0 ]]; do
     --phenoFile: filename of the phenotype file.
     --sparseGRM: filename of the sparseGRM .mtx file.
     --sparseGRMID: filename of the sparseGRM ID file.
-    Each is relative to the current working directory, or an absolute path under it or under a directory listed,
-    colon-separated, in SAIGE_EXTRA_MOUNTS (bound read-only).
+    Each is relative to the current working directory, or an absolute path.
   optional:
     --covarList: comma separated column names of covariates in --phenoFile.
     --relatednessCutoff (default: 0.05): the GRM is thinned to entries above it, as in steps 1 and 2. Pass the value
@@ -119,10 +118,8 @@ check_relcutoff "${RELCUTOFF}"
 grm_density_check "${SPARSE_GRM_FILE}" "${RELCUTOFF}" || true   # its density, and a cutoff that differs from the GRM's
 check_container_env $SINGULARITY
 
-# relative paths are inside the working directory; an absolute path is used as
-# given, and must be under the working directory or a SAIGE_EXTRA_MOUNTS
-# directory (see run_container.sh)
-container_path () { [[ $1 == /* ]] && echo "$1" || echo "${HOME}/$1"; }
+# what lies outside the working directory (run_container.sh)
+mount_inputs "${PHENO_FILE}" "${SPARSE_GRM_FILE}" "${SPARSE_GRM_ID_FILE}"
 
 COVAR_ARGS=""
 [[ ${COVAR_LIST} != "" ]] && COVAR_ARGS="--covarColList ${COVAR_LIST}"

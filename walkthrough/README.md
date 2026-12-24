@@ -29,7 +29,7 @@ If at any point you run into issues or have any questions please create an issue
 > [!WARNING]
 > A few things to be aware of:
 > - A binary trait with fewer than 100 cases (in the fitted samples), a categorical covariate level with fewer than 10 cases or controls, a separated covariate model, or a fit that did not converge is refused in step 1, and again in step 2, with the reason in the log. That refusal is the right answer for such a trait; `SAIGE_FIT_GATES=0` turns it into a warning (not recommended).
-> - When running sex-specific phenotypes do not include sex as a covariate. This can cause invalid results/crashes. Drop every sex term (All of Us used `age,age2,PC1,...,PC20` and no categorical covariate), and pass `--sex F` or `--sex M` to step 1, which then fits only that sex and drops the rest (SAIGE's `--FemaleOnly`/`--MaleOnly`, as All of Us did). A numeric `sex` column is read as 0 = female, 1 = male, BRaVa's coding; add `--femaleCode 1 --maleCode 0` if yours is the other way round, and check the counts step 1 prints. Where the genotype file has genetic sex (`.fam` column 5, or the `.psam` `SEX` column; PLINK fixes 1 = male, 2 = female), step 1 checks the phenotype file's sex against it: more than half disagreeing means the codes are flipped and is refused, more than 1% is warned loudly, and a genotype file without usable sex (e.g. converted from VCF) is warned loudly as unverifiable. The phenotype file's `sex` always decides who is fitted.
+> - When running sex-specific phenotypes do not include sex as a covariate. This can cause invalid results/crashes. Drop every sex term (All of Us used `age,age2,PC1,...,PC20` and no categorical covariate), and pass `--sex F` or `--sex M` to step 1, which then fits only that sex and drops the rest (SAIGE's `--FemaleOnly`/`--MaleOnly`, as All of Us did). A numeric `sex` column is read as 0 = female, 1 = male, BRaVa's coding; add `--femaleCode 1 --maleCode 0` if yours is the other way round (`1.0` in the file is the same code), and check the counts step 1 prints. Where the genotype file has genetic sex (`.fam` column 5, or the `.psam` `SEX` column; PLINK fixes 1 = male, 2 = female), step 1 checks the phenotype file's sex against it: more than half disagreeing means the codes are flipped and is refused, more than 1% is warned loudly, and a genotype file without usable sex (e.g. converted from VCF) is warned loudly as unverifiable. The phenotype file's `sex` always decides who is fitted.
 
 ## Requirements
 
@@ -328,12 +328,12 @@ def qqplot(results, pheno, type, max_maf=None, anno=None):
 
 results_dir = "out/"
 
-gene_results = results_dir + "chr11_HDL_cholesterol.txt"
+gene_results = results_dir + "chr11_HDL_cholesterol.txt.gz"
 gene_results = pd.read_csv(gene_results, sep="\t")
 
 qqplot(gene_results, "HDL_cholesterol", "gene", max_maf=0.01, anno="damaging_missense_or_protein_altering")
 
-variant_results = results_dir + "chr11_HDL_cholesterol.txt.singleAssoc.txt"
+variant_results = results_dir + "chr11_HDL_cholesterol.txt.singleAssoc.txt.gz"
 variant_results = pd.read_csv(variant_results, sep="\t")
 
 qqplot(variant_results, "HDL_cholesterol", "variant")

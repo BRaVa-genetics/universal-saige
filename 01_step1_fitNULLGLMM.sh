@@ -1,7 +1,7 @@
 #!/bin/bash
 
-source ./run_container.sh
-source ./check_pheno.sh
+source "$(dirname "${BASH_SOURCE[0]}")/run_container.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/check_pheno.sh"
 
 POSITIONAL_ARGS=()
 
@@ -139,14 +139,14 @@ while [[ $# -gt 0 ]]; do
       echo "usage: 01_step1_fitNULLGLMM.sh
   required:
     -t,--traitType: type of the trait {quantitative,binary}.
-    --genotypePlink: plink 1 filename prefix of bim/bed/fam files (the variance-ratio markers from step 0). This must be relative to, and contained within, the working directory from which the docker/singularity was launched.
+    --genotypePlink: plink 1 filename prefix of bim/bed/fam files (the variance-ratio markers from step 0). This is relative to the current working directory, or an absolute path.
     --genotypePgen: plink 2 filename prefix of pgen/pvar/psam files, the alternative to --genotypePlink.
-    --sparseGRM: filename of the sparseGRM .mtx file. This must be relative to, and contained within, the current working directory.
-    --sparseGRMID: filename of the sparseGRM ID file. This must be relative to, and contained within, the current working directory.
-    --phenoFile: filename of the phenotype file. This must be relative to, and contained within, the current working directory.
+    --sparseGRM: filename of the sparseGRM .mtx file. This is relative to the current working directory, or an absolute path.
+    --sparseGRMID: filename of the sparseGRM ID file. This is relative to the current working directory, or an absolute path.
+    --phenoFile: filename of the phenotype file. This is relative to the current working directory, or an absolute path.
     --phenoCol: the column names of the phenotype to be analysed in the file specified in --phenoFile.
   optional:
-    -o,--outputPrefix: output prefix of the SAIGE step 1 output. This must be relative to, and contained within, the current working directory.
+    -o,--outputPrefix: output prefix of the SAIGE step 1 output. This is relative to the current working directory, or an absolute path.
     -s,--isSingularity (default: false): is singularity (or apptainer) available? If not, it is assumed that docker is available.
     -c,--covarColList: comma separated column names (e.g. age,pc1,pc2) of continuous covariates to include as fixed effects in the file specified in --phenoFile.
     --categCovarColList: comma separated column names of categorical variables to include as fixed effects in the file specified in --phenoFile.
@@ -196,7 +196,7 @@ if (( dense == 3 )); then
   else
     echo "REFUSED: the sparse GRM is too dense to fit (above). Rerun step 0 with a higher --relatednessCutoff and" >&2
     echo "pass the same value here and to step 2, or pass --forceDenseGRM to fit anyway (not recommended)." >&2
-    exit 1
+    exit ${REFUSED_STATUS}
   fi
 fi
 if [[ ${TRAITTYPE} == "" ]]; then
@@ -205,7 +205,7 @@ if [[ ${TRAITTYPE} == "" ]]; then
 fi
 
 if [[ ${SAMPLEIDS} != "" ]]; then
-  SAMPLEIDS=${HOME}/$SAMPLEIDS
+  SAMPLEIDS=$(container_path "${SAMPLEIDS}")
 fi
 
 if [[ ${SPARSEGRM} == "" || ${SPARSEGRMID} == "" ]]; then
@@ -267,6 +267,14 @@ if [[ ${SEX:-} != "" ]]; then
   else
     female="${FEMALE_CODE}"; male="${MALE_CODE}"
   fi
+  # 2 and 2.0 are one code: take the file's own spelling, so every comparison below holds
+  sex_spelling () {   # $1 = a code; the value of the column equal to it, as text or as a number; else $1
+    awk -F"${fs}" -v s="${sex_col_num}" -v c="$1" '
+      function isnum(x) { return x ~ /^[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)$/ }
+      NR > 1 && !found && ($s "" == c "" || (isnum($s) && isnum(c) && $s + 0 == c + 0)) { found = 1; v = $s }
+      END { print found ? v : c }' "${PHENOFILE}"
+  }
+  female=$(sex_spelling "${female}"); male=$(sex_spelling "${male}")
   if [[ ${SEX} == "F" ]]; then code="${female}"; other="${male}"; else code="${male}"; other="${female}"; fi
   # one pass: the sex column's values; samples with a phenotype kept and dropped;
   # for a binary trait, the cases (1) kept and dropped
@@ -280,17 +288,17 @@ if [[ ${SEX:-} != "" ]]; then
   if [[ ,${sex_values}, != *,${code},* ]]; then
     echo "REFUSED: --sex ${SEX} is coded ${code}, which is not a value of the 'sex' column (${sex_values})." >&2
     echo "Set --femaleCode/--maleCode to the file's coding (default 0 female, 1 male: BRaVa's; SAIGE and All of Us use 1 for female)." >&2
-    exit 1
+    exit ${REFUSED_STATUS}
   fi
   if (( n_kept == 0 )); then
     echo "REFUSED: no sample with sex == ${code} has a non-missing ${PHENOCOL} (${n_dropped} of the other sex do)." >&2
     echo "Check --femaleCode/--maleCode (default 0 female, 1 male: BRaVa's coding; SAIGE and All of Us use 1 for female)." >&2
-    exit 1
+    exit ${REFUSED_STATUS}
   fi
   if [[ ${TRAITTYPE} == "binary" ]] && (( cases_kept == 0 && cases_dropped > 0 )); then
     echo "REFUSED: all ${cases_dropped} cases of ${PHENOCOL} have sex == ${other}, the sex being dropped: the codes look flipped." >&2
     echo "Check --femaleCode/--maleCode (default 0 female, 1 male: BRaVa's coding; SAIGE and All of Us use 1 for female)." >&2
-    exit 1
+    exit ${REFUSED_STATUS}
   fi
   # loud warnings: what flipped or mismatched codes look like when they still leave samples to fit
   warn=()
@@ -326,7 +334,7 @@ if [[ ${SEX:-} != "" ]]; then
       if awk -v d="${n_discordant}" -v n="${n_compared}" 'BEGIN { exit !(d > n / 2) }'; then
         echo "REFUSED: under --femaleCode ${female} / --maleCode ${male}, ${pct}% of samples disagree with their genetic sex" >&2
         echo "(${genofile}, where 1 is male and 2 female): the codes are flipped. Set --femaleCode/--maleCode to the phenotype file's coding." >&2
-        exit 1
+        exit ${REFUSED_STATUS}
       elif awk -v d="${n_discordant}" -v n="${n_compared}" 'BEGIN { exit !(d > n / 100) }'; then
         warn+=("${n_discordant} of ${n_compared} samples (${pct}%) have a 'sex' that disagrees with their genetic sex in ${genofile}: more than sample QC usually leaves. The phenotype file's 'sex' decides who is fitted.")
       fi
@@ -353,10 +361,15 @@ if [[ ${SEX:-} != "" ]]; then
     } >&2
   fi
   echo "--sex ${SEX}: fitting the ${n_kept} samples with sex == ${code} and a non-missing ${PHENOCOL}; ${n_dropped} of the other sex are dropped${case_note}"
+  # SAIGE reads an all-numeric column as numbers and, up to image 913d9ee9, compares the code with them as text:
+  # 2.0 in the file is 2 there (saige-slim LEDGER #192). A column with any text value stays text, as spelled.
+  saige_code=$(awk -F"${fs}" -v s="${sex_col_num}" -v c="${code}" '
+    NR > 1 && $s != "" && $s != "NA" && $s !~ /^[-+]?([0-9]+[.]?[0-9]*|[.][0-9]+)$/ { text = 1; exit }
+    END { if (text) print c; else printf "%.15g\n", c }' "${PHENOFILE}")
   if [[ ${SEX} == "F" ]]; then
-    SEX_ARGS="--FemaleOnly=TRUE --sexCol=sex --FemaleCode=${code}"; SEX_SUFFIX="_FemaleOnly"
+    SEX_ARGS="--FemaleOnly=TRUE --sexCol=sex --FemaleCode=${saige_code}"; SEX_SUFFIX="_FemaleOnly"
   else
-    SEX_ARGS="--MaleOnly=TRUE --sexCol=sex --MaleCode=${code}"; SEX_SUFFIX="_MaleOnly"
+    SEX_ARGS="--MaleOnly=TRUE --sexCol=sex --MaleCode=${saige_code}"; SEX_SUFFIX="_MaleOnly"
   fi
 fi
 
@@ -431,20 +444,26 @@ else
   INVNORMALISE=FALSE
 fi
 
+# what lies outside the working directory (run_container.sh)
+geno=$(container_path "${GENOTYPE_PGEN:-${GENOTYPE_PLINK}}")
+mount_inputs "${PHENOFILE}" "${SAMPLEIDS}" "${SPARSEGRM}" "${SPARSEGRMID}"
+if [[ ${GENOTYPE_PGEN} != "" ]]; then mount_inputs "${geno}".{pgen,pvar,psam}; else mount_inputs "${geno}".{bed,bim,fam}; fi
+mount_outputs "${OUT}"
+
 if [[ ${GENOTYPE_PGEN} != "" ]]; then
-  GENO_ARGS="--pgenFile ${HOME}/${GENOTYPE_PGEN}.pgen --pvarFile ${HOME}/${GENOTYPE_PGEN}.pvar --psamFile ${HOME}/${GENOTYPE_PGEN}.psam"
+  GENO_ARGS="--pgenFile ${geno}.pgen --pvarFile ${geno}.pvar --psamFile ${geno}.psam"
 else
-  GENO_ARGS="--plinkFile ${HOME}/${GENOTYPE_PLINK}"
+  GENO_ARGS="--plinkFile ${geno}"
 fi
 
 cmd="""step1_fitNULLGLMM.R \
       ${GENO_ARGS} \
       --relatednessCutoff ${RELCUTOFF} \
-      --sparseGRMFile ${HOME}/${SPARSEGRM} \
-      --sparseGRMSampleIDFile ${HOME}/${SPARSEGRMID} \
+      --sparseGRMFile $(container_path "${SPARSEGRM}") \
+      --sparseGRMSampleIDFile $(container_path "${SPARSEGRMID}") \
       --useSparseGRMtoFitNULL=TRUE \
       --useSparseGRMforVarRatio=TRUE \
-      --phenoFile ${HOME}/${PHENOFILE} \
+      --phenoFile $(container_path "${PHENOFILE}") \
       --skipVarianceRatioEstimation FALSE \
       --traitType=${TRAITTYPE} \
       --invNormalize=${INVNORMALISE} \
@@ -452,7 +471,7 @@ cmd="""step1_fitNULLGLMM.R \
       --covarColList=""${COVARCOLLIST}"" \
       --qCovarColList=""${CATEGCOVARCOLLIST}"" \
       --sampleIDColinphenoFile=${SAMPLEIDCOL} \
-      --outputPrefix="${HOME}/${OUT}" \
+      --outputPrefix=$(container_path "${OUT}") \
       --IsOverwriteVarianceRatioFile=TRUE \
       --nThreads=${n_threads} \
       --isCateVarianceRatio=TRUE \

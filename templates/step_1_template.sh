@@ -1,7 +1,6 @@
-# Note that because of how the containers are set up, the files passed must be
-# contained within the working directory. To change this, edit the
-# `run_container.sh` script which calls the docker/singularity container for
-# all steps.
+# Paths are relative to the folder this script is started from, or absolute; the
+# drivers mount what lies elsewhere. The folder an output prefix is in must
+# exist. Started from outside the repository, call the drivers by their path.
 
 TRAIT_TYPE={"quantitative","binary"}
 

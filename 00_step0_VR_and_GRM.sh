@@ -1,6 +1,6 @@
 #!/bin/bash
 
-source ./run_container.sh
+source "$(dirname "${BASH_SOURCE[0]}")/run_container.sh"
 
 POSITIONAL_ARGS=()
 
@@ -19,32 +19,55 @@ sample_lines(){   # $1 lines of stdin at random: a stand-in for shuf -n, which m
 subset_variants(){
     echo "Subsetting genetic data for GRM / VR"
 
+    # The samples are subset in each file BEFORE the merge. plink 1.9 holds the
+    # merged data set in memory and applies --keep only afterwards, so merging
+    # first cost the whole biobank's memory for every cohort, however small (a
+    # full exome was killed, exit 137, on a cohort of a few hundred).
+    local file prefix sub keep
+
     # PLINK 1 is used as is; PLINK 2 is converted to .bed here, because the
     # merge, pruning and counts below are plink 1.9 (--max-alleles 2: a .bed
     # cannot hold a multiallelic variant, and none is needed for a GRM)
     if [[ $GENETIC_DATA_FORMAT == "pgen" ]]; then
         for file in $(ls ${GENETIC_DATA_DIR}/*.pgen); do
             prefix="${file%.pgen}"
-            ./resources/plink2 --pfile "${prefix}" --max-alleles 2 --make-bed --out "${TMPD}/$(basename "${prefix}")"
-            echo "${TMPD}/$(basename "${prefix}")" >> ${TMPD}/merge_list.txt
+            sub="${TMPD}/$(basename "${prefix}")"
+            keep=()
+            if [[ -n "$SAMPLEIDS" ]]; then
+                # by IID alone; the .psam's FID column is optional, and --keep wants it when it is there
+                awk 'NR == FNR {want[$1]; next}
+                     /^##/ {next}
+                     /^#/ {fid = ($1 == "#FID"); header = 1; next}
+                     !header && FNR == 1 {fid = 1}   # no header: laid out as a .fam
+                     fid && ($2 in want) {print $1 "\t" $2}
+                     !fid && ($1 in want) {print $1}' "$SAMPLEIDS" "${prefix}.psam" > "${sub}.keep"
+                [[ -s "${sub}.keep" ]] || no_sample_kept "${prefix}.psam"
+                keep=(--keep "${sub}.keep")
+            fi
+            "${RESOURCES}/plink2" --pfile "${prefix}" ${keep[@]+"${keep[@]}"} --max-alleles 2 --make-bed --out "${sub}"
+            echo "${sub}" >> ${TMPD}/merge_list.txt
         done
     elif [[ $GENETIC_DATA_FORMAT == "plink" ]]; then
         for file in $(ls ${GENETIC_DATA_DIR}/*.bed); do
-            echo "${file%.bed}" >> ${TMPD}/merge_list.txt
+            prefix="${file%.bed}"
+            if [[ -n "$SAMPLEIDS" ]]; then
+                sub="${TMPD}/$(basename "${prefix}")"
+                # by IID alone: a PLINK 1 FID need not equal the IID
+                awk 'NR == FNR {want[$1]; next} ($2 in want) {print $1, $2}' "$SAMPLEIDS" "${prefix}.fam" > "${sub}.keep"
+                [[ -s "${sub}.keep" ]] || no_sample_kept "${prefix}.fam"
+                "${RESOURCES}/plink" --bfile "${prefix}" --keep "${sub}.keep" --make-bed --out "${sub}"
+                prefix="${sub}"
+            fi
+            echo "${prefix}" >> ${TMPD}/merge_list.txt
         done
     fi
 
-    if [[ -n "$SAMPLEIDS" ]]; then
-      # keep by IID alone: a PLINK 2 .psam usually has no FID (it is 0 in the
-      # converted .fam), and a PLINK 1 FID need not equal the IID
-      while read -r prefix; do cat "${prefix}.fam"; done < ${TMPD}/merge_list.txt \
-        | awk 'NR == FNR {want[$1]; next} ($2 in want) {print $1, $2}' "$SAMPLEIDS" - \
-        | sort -u > ${TMPD}/keep.txt
-      ./resources/plink --merge-list ${TMPD}/merge_list.txt --make-bed --out ${TMPD}/merged --keep ${TMPD}/keep.txt
-    else
-      ./resources/plink --merge-list ${TMPD}/merge_list.txt --make-bed --out ${TMPD}/merged 
-    fi
+    "${RESOURCES}/plink" --merge-list ${TMPD}/merge_list.txt --make-bed --out ${TMPD}/merged
+}
 
+no_sample_kept(){
+    echo "ERROR: none of the IDs in ${SAMPLEIDS} is an IID in $1" >&2
+    exit 1
 }
 
 generate_GRM(){
@@ -52,26 +75,26 @@ generate_GRM(){
 
     numRandomMarkerforSparseKin=5000
 
-    ./resources/plink \
+    "${RESOURCES}/plink" \
         --bfile "${TMPD}/merged" \
         --indep-pairwise 50 5 0.05 \
         --out "${TMPD}/merged"
 
     # Extract set of pruned variants and export to bfile
-    ./resources/plink \
+    "${RESOURCES}/plink" \
         --bfile "${TMPD}/merged" \
         --extract "${TMPD}/merged.prune.in" \
         --make-bed \
-        --out "${HOME}/${OUT}.plink_for_grm"
+        --out "${OUT}.plink_for_grm"
 
     cmd="createSparseGRM.R \
-        --plinkFile="${HOME}/${OUT}.plink_for_grm" \
+        --plinkFile=$(container_path "${OUT}").plink_for_grm \
         --nThreads=$(ncpu) \
-        --outputPrefix="${HOME}/${OUT}" \
+        --outputPrefix=$(container_path "${OUT}") \
         --numRandomMarkerforSparseKin=$numRandomMarkerforSparseKin \
         --relatednessCutoff=${RELCUTOFF}"
 
-    variant_count=$(wc -l < "${HOME}/${OUT}.plink_for_grm.bim")
+    variant_count=$(wc -l < "${OUT}.plink_for_grm.bim")
     if [[ $variant_count -ge $numRandomMarkerforSparseKin ]]; then
       run_container
     else
@@ -85,7 +108,7 @@ generate_GRM(){
 generate_plink_for_vr(){
     # get count of variants in merged plink file:
 
-    ./resources/plink \
+    "${RESOURCES}/plink" \
         --bfile "${TMPD}/merged" \
         --freq counts \
         --out "${TMPD}/merged"
@@ -121,7 +144,7 @@ generate_plink_for_vr(){
     fi
 
     # Extract markers from the large PLINK file
-    ./resources/plink \
+    "${RESOURCES}/plink" \
         --bfile "${TMPD}/merged" \
         --extract "${TMPD}/merged.markerid.list" \
         --make-bed \
@@ -183,7 +206,7 @@ while [[ $# -gt 0 ]]; do
                 --geneticDataFormat: format of the genetic data {plink,pgen}: PLINK 1 .bed/.bim/.fam or PLINK 2 .pgen/.pvar/.psam.
                   A VCF is refused; convert it once with plink2 (--vcf FILE --make-pgen --out PREFIX).
                 --geneticDataType: type of the genetic data {WES,WGS,genotype}.
-                -o,--outputPrefix: output prefix of the SAIGE step 0 output. This must be relative to, and contained within, the current working directory.
+                -o,--outputPrefix: output prefix of the SAIGE step 0 output. This is relative to the current working directory, or an absolute path; its folder must exist.
             optional:
                 -s,--isSingularity (default: false): is singularity (or apptainer) available? If not, it is assumed that docker is available.
                 --generate_GRM (default: false): generate GRM for the genetic data.
@@ -225,11 +248,11 @@ if [[ ${GENETIC_DATA_FORMAT} != "plink" ]] && [[ ${GENETIC_DATA_FORMAT} != "pgen
   echo "Convert a VCF once:  resources/plink2 --vcf FILE.vcf.gz --make-pgen --out PREFIX"
   exit 1
 fi
-if [[ ${GENETIC_DATA_FORMAT} == "pgen" && ! -x resources/plink2 ]]; then
+if [[ ${GENETIC_DATA_FORMAT} == "pgen" && ! -x ${RESOURCES}/plink2 ]]; then
   echo "resources/plink2 missing: bash download_resources.sh --plink2"
   exit 1
 fi
-if [[ ! -x resources/plink ]]; then
+if [[ ! -x ${RESOURCES}/plink ]]; then
   echo "resources/plink (1.9) missing: bash download_resources.sh --plink"
   exit 1
 fi
@@ -259,6 +282,7 @@ echo "GENETIC DATA      = ${GENETIC_DATA_DIR}/*.{${GENETIC_DATA_FORMAT}}"
 echo "SAMPLEIDS         = ${SAMPLEIDS}"
 
 check_container_env $SINGULARITY
+mount_outputs "${OUT}"
 
 # Scratch space for this run only. A shared /tmp let one run read another's
 # files (stale merge lists and conversions), and two cohorts run at once
@@ -290,5 +314,5 @@ fi
 set +x
 if [[ ${generate_grm} = true ]]; then
   echo
-  grm_density_check "${HOME}/${OUT}_relatednessCutoff_${RELCUTOFF}_5000_randomMarkersUsed.sparseGRM.mtx" "${RELCUTOFF}" || true
+  grm_density_check "${OUT}_relatednessCutoff_${RELCUTOFF}_5000_randomMarkersUsed.sparseGRM.mtx" "${RELCUTOFF}" || true
 fi
