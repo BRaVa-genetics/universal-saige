@@ -262,6 +262,13 @@ for name, text in [
     ("s0_plink", grm_line(out("step0_relatednessCutoff_0.05_5000_randomMarkersUsed.sparseGRM.mtx"))),
     ("s0_relcut_0125", grm_line(out("step0_rc0125_relatednessCutoff_0.125_5000_randomMarkersUsed.sparseGRM.mtx"))),
     ("s1_Q_pos", "relatives per sample"),
+    ("s1_Q_pos", "PCs: PC1,PC2,PC3,PC4 vary, uncapped, and are centred"),
+    ("s1_pc_csv", "PCs: PC1,PC2,PC3,PC4 vary, uncapped, and are centred"),
+    ("s1_pc_capped", "as an outlier cap (winsorising) leaves them: PC2 (40%)"),
+    ("s1_pc_coarse", "as rounding leaves them: PC3\n"),
+    ("s1_pc_coarse", "not within this group: PC3\n"),
+    ("s1_pc_constant", "so it adjusts for nothing: PC4\n"),
+    ("s1_pc_none", "PCs: no covariate is named like one"),
 ]:
     if os.path.exists(out(name + ".skipped")):
         skip("message: " + name, "the container sees %s without a mount (apptainer binds /tmp and the "
@@ -270,6 +277,9 @@ for name, text in [
         continue
     check("message: " + name, text in log(name), "found" if text in log(name) else "absent", repr(text))
 
+for name in ("s1_Q_pos", "s1_pc_csv", "s1_pc_none"):
+    check("no PC warning: " + name, "CHECK THE PCs" not in log(name),
+          "absent" if "CHECK THE PCs" not in log(name) else "PRESENT", "absent", runs=[name])
 # the dense-GRM banner: only where the GRM is dense at the cutoff in use
 for name in ("grm_relcut_mismatch", "s0_plink", "s0_relcut_0125", "s1_Q_pos"):
     check("no dense-GRM warning: " + name, "THE SPARSE GRM IS DENSE" not in log(name),

@@ -213,6 +213,30 @@ run s1_Q_null_malesNA ok  "${S1[@]}" --traitType quantitative --phenoFile "${OUT
 
 # the same females under codes 2.0/1.0: the model must be Q_null_female's
 run s1_Q_null_floatsex ok "${S1[@]}" --traitType quantitative --phenoFile "${OUT}/pheno_floatsex.tsv" --phenoCol Q_null --sex F --femaleCode 2.0 --maleCode 1.0 --covarColList "age,age2,PC1,PC2,PC3,PC4" --genotypePlink "${VR}" --outputPrefix "${OUT}/Q_null_floatsex"
+# the PC check: the fixture's PCs pass (also as .csv), and each way of spoiling them is named. The spoiled files
+# change one PC each: PC2 capped at its 60th percentile, PC3 rounded and shifted off 0, PC4 constant
+python3 - "${IN}/pheno.tsv" "${OUT}" <<'PY'
+import csv, sys
+rows = list(csv.reader(open(sys.argv[1]), delimiter="\t")); head, body = rows[0], rows[1:]
+def write(name, column=None, change=None, delimiter="\t"):
+    with open("%s/%s" % (sys.argv[2], name), "w", newline="") as f:
+        w = csv.writer(f, delimiter=delimiter, lineterminator="\n"); w.writerow(head)
+        for r in body:
+            r = list(r)
+            if column: r[head.index(column)] = change(float(r[head.index(column)]))
+            w.writerow(r)
+top = sorted(float(r[head.index("PC2")]) for r in body)[int(0.6 * len(body))]
+write("pheno_pc.csv", delimiter=",")
+write("pheno_pc_capped.tsv", "PC2", lambda x: min(x, top))
+write("pheno_pc_coarse.tsv", "PC3", lambda x: round(x, 1) + 5)
+write("pheno_pc_constant.tsv", "PC4", lambda x: -0.0041)
+PY
+PCRUN=("${S1[@]}" --traitType quantitative --phenoCol Q_null --covarColList "age,age2,PC1,PC2,PC3,PC4" --genotypePlink "${VR}" --dryRun)
+run s1_pc_csv      ok "${PCRUN[@]}" --phenoFile "${OUT}/pheno_pc.csv"
+run s1_pc_capped   ok "${PCRUN[@]}" --phenoFile "${OUT}/pheno_pc_capped.tsv"
+run s1_pc_coarse   ok "${PCRUN[@]}" --phenoFile "${OUT}/pheno_pc_coarse.tsv"
+run s1_pc_constant ok "${PCRUN[@]}" --phenoFile "${OUT}/pheno_pc_constant.tsv"
+run s1_pc_none     ok "${S1[@]}" --traitType quantitative --phenoCol Q_null --covarColList age,age2 --genotypePlink "${VR}" --dryRun
 # from a folder that is neither the repository nor holds resources/, on absolute paths: inputs in one directory,
 # the phenotype file a link into a second (as Nextflow stages it), outputs in a third
 FAR=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/universal_saige_far.XXXXXX")" && pwd -P); trap 'rm -rf "${FAR}"' EXIT

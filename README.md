@@ -32,11 +32,16 @@
 >   Of the BRaVa pilot phenotypes, six are female-only: BenCervUterNeo, BreastCanc, CervCanc, EFRMB, FemInf and MatHem.
 >   Submit only the single-sex results for these.
 >
-> **4. Covariates.** PCs: the templates use 20; fewer is fine in a small cohort, say how many. Pass them at full
-> precision: PCs rounded to a few decimals can keep only a handful of distinct values, and then hardly adjust for
-> ancestry. The image refuses a column left with two values when
-> one of them is rare (it reads it as a two-level category); one left with three or
-> more passes without a word, so count the distinct values of every PC, in every cohort.
+> **4. Covariates.** PCs: the templates use 20; fewer is fine in a small cohort, say how many.
+>
+> - **Compute them within each ancestry group**, not once over the whole biobank: PCs of all ancestries together
+>   mostly separate the ancestries, and can miss the structure inside a group.
+> - **Join them straight from the PCA output, at full precision.** Do not put them through a phenotype pipeline: an
+>   outlier rule made for lab values (cap at 1.5 x IQR, say) sets everyone beyond the cap to one value, which in a
+>   smaller or admixed group can be most people, and rounding leaves a handful of values.
+> - SAIGE fits such PCs without a word, and drops a constant one silently. Step 1 therefore checks the PCs in the
+>   samples it fits and prints `PCs: ... vary, uncapped, and are centred` or `WARNING: CHECK THE PCs`: read that line
+>   for every cohort. It sees covariates named like a PC (`PC1`, `exome_PC5`), and warns; it does not refuse.
 >
 > | phenotype | covariates | step 1 |
 > |---|---|---|

@@ -405,6 +405,72 @@ for name in "${PHENOCOL}" $(tr ',' ' ' <<< "${COVARCOLLIST},${CATEGCOVARCOLLIST}
   is_valid_r_var "${name}" || exit 1
 done
 
+# The ancestry PCs, as they are in the samples being fitted (those in the GRM). SAIGE fits whatever it is given,
+# and none of these shows in its log: PCs computed over the whole biobank barely describe the structure inside one
+# ancestry group; PCs passed through an outlier cap (a phenotype pipeline treating them as lab values) hold a whole
+# ancestry at one value; PCs rounded to a few decimals keep a handful of values. A warning, not a refusal: the
+# choice of PCs is the biobank's. A PC is a covariate with "PC" and a number as a word in its name (PC1, exome_PC5_mean).
+check_pcs () {
+  local pcs name fs=' ' report
+  pcs=$(tr ',' '\n' <<< "${COVARCOLLIST}" | grep -iE '(^|[^a-z])pc_?[0-9]+([^0-9]|$)' | paste -sd, - || true)
+  if [[ ${pcs} == "" ]]; then echo "PCs: no covariate is named like one (PC1, PC2, ...), so none was checked"; return 0; fi
+  [[ $(head -n 1 "${PHENOFILE}") == *,* ]] && fs=','
+  [[ $(head -n 1 "${PHENOFILE}") == *$'\t'* ]] && fs='\t'
+  # -F and a BEGIN read: macOS awk splits the first line of a file before an FS=... argument takes effect
+  report=$(awk -F "${fs}" -v pcs="${pcs}" -v idname="${SAMPLEIDCOL}" -v grm="${SPARSEGRMID}" '
+    BEGIN { while ((getline line < grm) > 0) { sub(/\r$/, "", line); k = split(line, id, /[ \t]+/); fit[id[k]] } }
+    { sub(/\r$/, "") }
+    FNR == 1 {
+      np = split(pcs, want, ",")
+      for (i = 1; i <= NF; i++) { if ($i == idname) idc = i; for (j = 1; j <= np; j++) if ($i == want[j]) col[j] = i }
+      next
+    }
+    idc && ($idc in fit) {
+      for (j = 1; j <= np; j++) {
+        x = $(col[j]); if (!col[j] || x == "" || x == "NA" || x == "NaN") continue
+        x += 0; n[j]++; d = x - mean[j]; mean[j] += d / n[j]; ss[j] += d * (x - mean[j])
+        if (!((j, x) in seen)) { seen[j, x]; distinct[j]++ }
+        if (n[j] == 1 || x < lo[j]) { lo[j] = x; nlo[j] = 0 }
+        if (n[j] == 1 || x > hi[j]) { hi[j] = x; nhi[j] = 0 }
+        if (x == lo[j]) nlo[j]++
+        if (x == hi[j]) nhi[j]++
+      }
+    }
+    END {
+      for (j = 1; j <= np; j++) {
+        if (n[j] < 50) { few++; continue }                       # nothing to say about so few
+        sd = sqrt(ss[j] / n[j]); m = mean[j] < 0 ? -mean[j] : mean[j]; end = nlo[j] > nhi[j] ? nlo[j] : nhi[j]
+        if (distinct[j] == 1) one = one " " want[j]
+        else {
+          if (end >= 10 && end >= n[j] / 200) capped = capped sprintf(" %s (%.0f%%)", want[j], 100 * end / n[j])
+          if (distinct[j] < 100 && distinct[j] < n[j] / 2) coarse = coarse sprintf(" %s", want[j])
+        }
+        if (m > sd / 2) off = off " " want[j]
+      }
+      if (one != "") print "The same value in every sample, so it adjusts for nothing:" one
+      if (capped != "") print "Many samples at exactly the lowest or the highest value, as an outlier cap (winsorising) leaves them:" capped
+      if (coarse != "") print "Fewer than 100 distinct values, as rounding leaves them:" coarse
+      if (off != "") print "Not centred on 0 in these samples, so computed over a larger set (all ancestries?), not within this group:" off
+      if (few == np) print "NOT_CHECKED"
+    }' "${PHENOFILE}")
+  if [[ ${report} == "NOT_CHECKED" ]]; then
+    echo "PCs: not checked (${pcs}: under 50 samples of ${PHENOFILE} matched the GRM's by ${SAMPLEIDCOL})"
+  elif [[ ${report} == "" ]]; then
+    echo "PCs: ${pcs} vary, uncapped, and are centred in the samples being fitted"
+  else
+    {
+      echo "################################################################################"
+      echo "WARNING: CHECK THE PCs. In the samples being fitted:"
+      sed 's/^/  - /' <<< "${report}"
+      echo "  Use PCs computed WITHIN this ancestry group, exactly as the PCA wrote them: not capped,"
+      echo "  not rounded, not put through a phenotype pipeline. Otherwise a trait that follows the"
+      echo "  group's own structure or admixture is not adjusted for it (README, checklist item 4)."
+      echo "################################################################################"
+    } >&2
+  fi
+}
+[[ -r ${PHENOFILE} && -r ${SPARSEGRMID} ]] && check_pcs
+
 GENOTYPE_PLINK="${GENOTYPE_PLINK:-}"; GENOTYPE_PGEN="${GENOTYPE_PGEN:-}"
 if [[ ${GENOTYPE_PLINK} == "" && ${GENOTYPE_PGEN} == "" ]]; then
   echo "Genotype file not specified (--genotypePlink or --genotypePgen). Note, this is the file used to determine the variance ratio."

@@ -32,6 +32,9 @@ pheno=["pheno_col"]
 # Comma separated (without spaces!) list of covariates. These covariate names
 # must exactly match the corresponding column names in ${pheno_file}.
 # 20 PCs, as All of Us used; the number of PCs is the biobank's choice.
+# Use PCs computed WITHIN the ancestry group being fitted, as the PCA wrote
+# them: not capped as outliers, not rounded. Step 1 checks this and prints
+# "WARNING: CHECK THE PCs" when they look otherwise.
 covariates=["age,age2,age_sex,age2_sex,sex,PC1,PC2,PC3,PC4,PC5,PC6,PC7,PC8,PC9,PC10,PC11,PC12,PC13,PC14,PC15,PC16,PC17,PC18,PC19,PC20"]
 # Comma separated (without spaces!) list of categorical covariates
 # If a categorical variable is to be included as a covariate, it should be
