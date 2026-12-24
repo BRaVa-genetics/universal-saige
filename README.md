@@ -34,6 +34,15 @@
 >
 > **4. Covariates.** PCs: the templates use 20; fewer is fine in a small cohort, say how many.
 >
+> - **Compute them within each ancestry group**, not once over the whole biobank: PCs of all ancestries together
+>   mostly separate the ancestries, and can miss the structure inside a group.
+> - **Join them straight from the PCA output, at full precision.** Do not put them through a phenotype pipeline: an
+>   outlier rule made for lab values (cap at 1.5 x IQR, say) sets everyone beyond the cap to one value, which in a
+>   smaller or admixed group can be most people, and rounding leaves a handful of values.
+> - SAIGE fits such PCs without a word, and drops a constant one silently. Step 1 therefore checks the PCs in the
+>   samples it fits and prints `PCs: ... vary, uncapped, and are centred` or `WARNING: CHECK THE PCs`: read that line
+>   for every cohort. It sees covariates named like a PC (`PC1`, `exome_PC5`), and warns; it does not refuse.
+>
 > | phenotype | covariates | step 1 |
 > |---|---|---|
 > | both sexes (PhecodeX `Both`) | `age, age2, sex, age_sex, age2_sex`, PCs | as in the template |
@@ -76,7 +85,8 @@
 > not calibrated there), and a sparse GRM too dense to fit, above 100 relatives per sample, where a fit can run for hours
 > or never finish (see 7, or rerun step 0 at a higher `--relatednessCutoff`). Leave the gates on and do not pre-filter
 > separately: they are the consortium's common filter (`SAIGE_FIT_GATES=0` and step 1's `--forceDenseGRM` override
-> them; not recommended). A refusal for a level with 0 cases is usually a sex-specific phenotype not run single-sex. Step 2
+> them; not recommended). Exit status 65 means refused, 1 means failed (from the image, only if it is later than
+> `1.5.2-dev-913d9ee9`, which exits 1 for both; look for `REFUSED` or the gate's name in the log there). A refusal for a level with 0 cases is usually a sex-specific phenotype not run single-sex. Step 2
 > refuses a mask label that is not in the group file (a typo, or the old label names on the new files), listing the labels
 > the file has.
 >
@@ -88,13 +98,17 @@
 > means calling SAIGE outside these scripts: contact us first.
 >
 > **8. Send back**, to `gs://brava-meta-upload-<biobank>/BRaVa_Nov26_runs/` (the bucket your group files are in):
-> - **everything step 2 writes**, all five runs: the results `<prefix>.txt`, run 1's `.singleAssoc.txt`, and every
->   sidecar beside them (`<prefix>.txt.<name>.txt`; which appear depends on the run, and several are written only when
+> - **everything step 2 writes**, all five runs: the results `<prefix>.txt.gz`, run 1's `.singleAssoc.txt.gz`, and every
+>   sidecar beside them (`<prefix>.txt.<name>.txt.gz`; which appear depends on the run, and several are written only when
 >   there is something to report -- `.sigmaGuard.txt` among them; [step 2](#step-2-once-per-chromosome-per-phenotype) lists them all);
 > - step 0a's `<GRM>.mtx.sigma.tsv`, if your governance allows it (it counts samples in family blocks);
 > - step 3's `neff.csv`;
 > - a short note: the image tag, the GRM each cohort used (step 0's, KING-robust, or dense) and its cutoff, the number of
 >   PCs, and which phenotypes step 1 refused and why.
+>
+> The bucket account can add files but not replace or delete them, so upload a file once it is final. If `gcloud storage cp`
+> stops on a permission error for a large file, that is its parallel composite upload, which the account may not do: switch
+> it off with `gcloud config set storage/parallel_composite_upload_enabled False`.
 >
 > Apply your own small-count rules before anything leaves your environment.
 
@@ -160,6 +174,13 @@ bash download_resources.sh --plink                          # plink 1.9, used by
 - Genotyping array data for every sample included in the WES data above. Recommended.
 
 ## Usage
+**Where to run, and paths.** Start the drivers from any folder: the repository, or a working folder of your own
+(`bash /path/to/universal-saige/01_step1_fitNULLGLMM.sh ...`), as a scheduler or Nextflow does. A path is relative to that
+folder, or absolute. The container sees that folder, the directory of every input you name (read-only, and the directories a
+symlinked input points to) and the output prefix's directory, which must exist. `resources/` is taken from the current
+folder if it has one, otherwise from the repository. Paths cannot contain spaces. `SAIGE_EXTRA_MOUNTS` (directories,
+colon-separated, read-only) is only for something the arguments do not name.
+
 ### Step 0 (once per cohort/biobank)
 Take genotyping array data, or `{WES, WGS}` data, in PLINK 1 (`.bed/.bim/.fam`) or PLINK 2 (`.pgen/.pvar/.psam`) format, and generate a sparse GRM and the markers step 1 estimates its variance ratios on.
 
@@ -167,7 +188,7 @@ Take genotyping array data, or `{WES, WGS}` data, in PLINK 1 (`.bed/.bim/.fam`) 
 usage: 00_step0_VR_and_GRM.sh
 ```
 required:
-- `--geneticDataDirectory`: directory containing the genetic data (genotyping array data, or `{WES, WGS}` files).
+- `--geneticDataDirectory`: directory containing the genetic data (genotyping array data, or `{WES, WGS}` files). With `--sampleIDs`, each file is cut to those samples before the merge, so a large biobank's memory follows the cohort's size, not the biobank's.
 - `--geneticDataFormat`: format of the genetic data `{plink, pgen}`: PLINK 1 or PLINK 2. A VCF is refused; convert it once with `plink2 --vcf FILE.vcf.gz --make-pgen --out PREFIX`.
 - `--geneticDataType`: type of the genetic data `{WES, WGS, genotype}`.
 - `-o`,`--outputPrefix`: output prefix from this program (SAIGE step 0) to be used as SAIGE step 1 input.
@@ -294,10 +315,10 @@ usage: 01_step1_fitNULLGLMM.sh
 ```
 required:
 - `-t`,`--traitType`: type of the trait `{quantitative, binary}`.
-- `--genotypePlink`: the variance-ratio markers from step 0, the PLINK 1 prefix of `.bim/.bed/.fam`; or `--genotypePgen`, a PLINK 2 prefix. Relative to the current working directory. The fit uses only samples in the GRM.
-- `--sparseGRM`: filename of the sparseGRM `.mtx` file (output from step 0). This must be relative to the current working directory.
-- `--sparseGRMID`: filename of the sparseGRM ID file (output from step 0). This must be relative to the current working directory.
-- `--phenoFile`: filename of the phenotype file. This must be relative to the working directory.
+- `--genotypePlink`: the variance-ratio markers from step 0, the PLINK 1 prefix of `.bim/.bed/.fam`; or `--genotypePgen`, a PLINK 2 prefix. The fit uses only samples in the GRM.
+- `--sparseGRM`: filename of the sparseGRM `.mtx` file (output from step 0).
+- `--sparseGRMID`: filename of the sparseGRM ID file (output from step 0).
+- `--phenoFile`: filename of the phenotype file.
 - `--phenoCol`: the column names of the phenotype to be analysed in the file specified in `--phenoFile`. It and every covariate name must be a plain R name (letters, digits, `.` and `_`, starting with a letter or `.`): SAIGE pastes them into an R formula, where `-`, `+`, `:` or a space would change the model, so such a name is refused.
 
 optional:
@@ -309,7 +330,7 @@ optional:
 - `--sampleIDCol` (default: IID): column containing the sample IDs in the phenotype file, which must match the sample IDs in the plink files.
 - `--relatednessCutoff` (default 0.05): the GRM is thinned to entries above it. It must equal steps 0, 2 and 3's.
 - `--sex` (`M` or `F`): for a sex-specific trait. SAIGE fits only the samples of that sex (`--FemaleOnly`/`--MaleOnly`, as All of Us did) and drops the rest; step 1 prints how many it keeps and drops. Leave every sex term (`sex`, `age_sex`, `age2_sex`) out of the covariates: with `--sex`, any covariate with `sex` as a word in its name, in any case (`sex`, `Sex`, `age_sex`, `age2_sex`), is refused. A covariate that is not a sex term but has such a name must be renamed to be used in a sex-specific fit (`essex` or `sexual_partners` are not read as sex terms).
-- `--femaleCode`, `--maleCode` (default `0`, `1`: BRaVa's phenotype coding): the values of a numeric `sex` column. A column of `M` and `F` is read as such. SAIGE's own default, and the All of Us file, use 1 for female. Step 1 refuses a code the column does not hold, a code no sample with a phenotype has, and (binary) a split that puts every case in the sex being dropped; it warns loudly when the column holds other values, when (quantitative) more samples with a phenotype are dropped than kept, or when (binary) some cases are in the sex being dropped. Each of these is what flipped or mismatched codes look like. Where the genotype file has genetic sex (`.fam` column 5, or the `.psam` `SEX` column; PLINK fixes 1 = male, 2 = female), step 1 checks the phenotype file's sex against it: more than half disagreeing means the codes are flipped and is refused, more than 1% is warned loudly, and a genotype file without usable sex (e.g. converted from VCF) is warned loudly as unverifiable. The phenotype file's `sex` always decides who is fitted.
+- `--femaleCode`, `--maleCode` (default `0`, `1`: BRaVa's phenotype coding): the values of a numeric `sex` column. A column of `M` and `F` is read as such. Codes match as numbers, so `2` and `2.0` are the same code whichever way the file spells it. SAIGE's own default, and the All of Us file, use 1 for female. Step 1 refuses a code the column does not hold, a code no sample with a phenotype has, and (binary) a split that puts every case in the sex being dropped; it warns loudly when the column holds other values, when (quantitative) more samples with a phenotype are dropped than kept, or when (binary) some cases are in the sex being dropped. Each of these is what flipped or mismatched codes look like. Where the genotype file has genetic sex (`.fam` column 5, or the `.psam` `SEX` column; PLINK fixes 1 = male, 2 = female), step 1 checks the phenotype file's sex against it: more than half disagreeing means the codes are flipped and is refused, more than 1% is warned loudly, and a genotype file without usable sex (e.g. converted from VCF) is warned loudly as unverifiable. The phenotype file's `sex` always decides who is fitted.
 - `--forceDenseGRM`: fit even when the sparse GRM has more than 100 relatives per sample on average, which is otherwise refused (see [refusals](#refusals)); not recommended.
 - `--dryRun`: print the SAIGE command instead of running it.
 
@@ -319,14 +340,14 @@ optional:
 usage: 02_step2_SPAtests_variant_and_gene.sh
 ```
 required:
-- `--chr`: chromosome to test, spelled as in the `.pvar`/`.bim` (`chr20` or `20`). A spelling the file does not use is refused, with the file's own spelling in the message.
+- `--chr`: chromosome to test, spelled as in the `.pvar`/`.bim` (`chr20` or `20`). A spelling the file does not use is refused, with the file's own spelling in the message. If the pseudo-autosomal regions were split off chromosome X (`PAR1`/`PAR2`, or plink 1.9's `XY`/`25`), `--chr X` does not test them and says so: run step 2 again with `--chr PAR1` and `--chr PAR2`, the same X group file and each its own output prefix. The group tests of those runs need an image later than `1.5.2-dev-913d9ee9`, which stops at the first 100 genes without a variant on the code.
 - `--testType`: type of test `{variant,group}` (implied by `--flexRVscore`).
-- `--pgen`: PLINK 2 filename prefix of `.pgen/.pvar/.psam` for WES (or WGS restricted to exons), **recommended**; or `-p`,`--plink`: the PLINK 1 prefix. Relative to the current working directory. A `--vcf` is refused: convert once with plink2.
-- `--modelFile`, `--varianceRatio`: the step-1 outputs. Relative to the current working directory.
-- `--sparseGRM`, `--sparseGRMID`: the step-0 GRM and its sample IDs. Relative to the current working directory.
+- `--pgen`: PLINK 2 filename prefix of `.pgen/.pvar/.psam` for WES (or WGS restricted to exons), **recommended**; or `-p`,`--plink`: the PLINK 1 prefix. A `--vcf` is refused: convert once with plink2.
+- `--modelFile`, `--varianceRatio`: the step-1 outputs.
+- `--sparseGRM`, `--sparseGRMID`: the step-0 GRM and its sample IDs.
 
 optional:
-- `-o`,`--outputPrefix`: output prefix (step 2). Group tests also write `<prefix>.txt.singleAssoc.txt` (unless `--singleInGroup FALSE`, the FlexRV default), `.markerList.txt`, `.skatoMethod.txt` (which p-value method each SKAT-O cell used) and, when there is something to report, the sidecars `.pooledTests.txt`, `.skatFailures.txt`, `.spaFallbacks.txt`, and four that name cells whose p-value came by an unusual route (image `152ffd8c`; each written only when non-empty, one row per cell with its region, mask, max MAF and weight set):
+- `-o`,`--outputPrefix`: output prefix (step 2). The results are `<prefix>.txt`, compressed to `<prefix>.txt.gz` when the run is done, and so is every file named below (see `--gzip`). Group tests also write `<prefix>.txt.singleAssoc.txt` (unless `--singleInGroup FALSE`, the FlexRV default), `.markerList.txt`, `.skatoMethod.txt` (which p-value method each SKAT-O cell used) and, when there is something to report, the sidecars `.pooledTests.txt`, `.skatFailures.txt`, `.spaFallbacks.txt`, and four that name cells whose p-value came by an unusual route (image `152ffd8c`; each written only when non-empty, one row per cell with its region, mask, max MAF and weight set):
   - `.exactByWeight.txt`: weighted cells (a FlexRV transform or a weight line) whose weight one variant effectively carries. They take the exact test on their carriers instead of the saddlepoint, which converged to confident wrong answers there (saige-slim LEDGER #172). The exact test carries no relatedness correction (LEDGER #177).
   - `.exactByWeightAboveCap.txt`: cells concentrated the same way but with more than 13 material carriers, too many to enumerate, so their p-value is still the saddlepoint, in the regime where it is least trusted (LEDGER #176). Observation only: the first place to look if a result is surprising.
   - `.spaPinned.txt` (binary traits): tests whose saddlepoint left out samples the null model holds near-certain (flip probability at or below 1e-8), or would have but for the budget (LEDGER #174).
@@ -343,6 +364,7 @@ optional:
 - `--log10P` (default `TRUE`): group tests also write log10 p-value columns (`log10_Pvalue`, `log10_Pvalue_Burden`, `log10_Pvalue_SKAT`; FlexRV `log10_Pvalue_Burden`), computed in log space so p-values below the double-precision floor (1e-308) are still estimated, and the pooled Cauchy row is combined in log space. They come right after `SE_Burden`, so every later column moves one or more places: pass `--log10P FALSE` if your downstream code reads columns by position rather than by name. Needs image `b5456dee` or later.
 - `--nEff` (default `TRUE`): group tests also write `nEff_Burden`, after the log10 columns: the effective number of carriers behind each cell's burden test (Kish's count over the carriers' burden weights; at most the number of carriers, and close to MAC on an unweighted mask), NA on the pooled Cauchy row. On FlexRV, a hit whose `nEff_Burden` is small (below about 10) rests on a handful of people; the meta-analysis can filter on it. Needs image `49178058` or later.
 - `--singleInGroup` (default `TRUE` for SAIGE-GENE+, `FALSE` for FlexRV): write the per-variant results, `<prefix>.txt.singleAssoc.txt`. As in All of Us, they are written once, by the main SAIGE-GENE+ run: the FlexRV and `am_moderate` runs' variants are in it already (pass `--singleInGroup FALSE` on the `am_moderate` run), and on FlexRV the file was most of the run time.
+- `--gzip` (default `TRUE`): compress the results and every sidecar once the run is done (`.txt.gz`; the small `<prefix>.txt.index` stays plain). `FALSE` leaves them plain, as before this option. Use one setting for a whole cohort. With either, step 2 first checks that no file was cut short, and exits 1 if one was: images up to `1.5.2-dev-913d9ee9` do not notice a full disk and report success.
 - `--condition`, `--subSampleFile`, `--dryRun` (prints the SAIGE command).
 
 FlexRV (one run per weight set):
@@ -361,9 +383,6 @@ required (at least one of the first two):
 - `--phenoFile`: filename of the phenotype file.
 - `--sparseGRM`: filename of the sparseGRM .mtx file.
 - `--sparseGRMID`: filename of the sparseGRM ID file.
-
-Each is relative to the current working directory, or an absolute path under it or under a directory listed,
-colon-separated, in the `SAIGE_EXTRA_MOUNTS` environment variable (bound read-only).
 
 optional:
 - `--covarList`: comma separated covariate column names in `--phenoFile`.

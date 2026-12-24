@@ -14,7 +14,7 @@
 # much slower, check Docker Desktop's backend CPU: restarting Docker fixed a 10x slowdown more than once.
 # Each run's log is tests/work/logs/<name>.log; status.tsv has its exit code.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.."; REPO=$(pwd)
 
 W=tests/work; IN=${W}/in; OUT=${W}/out; LOG=${W}/logs; STATUS=${W}/status.tsv
 FRESH=false; CHECK_ONLY=false; RESUME=false; MAXJOBS=${MAXJOBS:-1}; SING=${SINGULARITY:-false}
@@ -96,6 +96,7 @@ run s2_dryrun              ok   "${S2[@]}" --testType group --pgen "${IN}/exome/
 run s2_log10p_off          ok   "${S2[@]}" --testType group --pgen "${IN}/exome/chr7" --groupFile "${IN}/group.chr7.txt" --annotations pLoF --modelFile m --varianceRatio v --dryRun --log10P FALSE
 run s2_refuse_neff_value   fail "${S2[@]}" --testType group --pgen "${IN}/exome/chr7" --groupFile "${IN}/group.chr7.txt" --annotations pLoF --modelFile m --varianceRatio v --dryRun --nEff maybe
 run s2_refuse_log10p_value fail "${S2[@]}" --testType group --pgen "${IN}/exome/chr7" --groupFile "${IN}/group.chr7.txt" --annotations pLoF --modelFile m --varianceRatio v --dryRun --log10P yes
+run s2_refuse_gzip_value   fail "${S2[@]}" --testType group --pgen "${IN}/exome/chr7" --groupFile "${IN}/group.chr7.txt" --annotations pLoF --modelFile m --varianceRatio v --dryRun --gzip yes
 # masks in AoU's labels against the BRaVa-labelled group file: refused before SAIGE runs
 run s2_refuse_anno_labels fail "${S2[@]}" --testType group --pgen "${IN}/exome/chr7" --groupFile "${IN}/group.chr7.txt" --modelFile m --varianceRatio v \
   --annotations pLoF,damaging_missense,pLoF:damaging_missense:other_missense --dryRun
@@ -106,6 +107,15 @@ run s2_refuse_no_score    fail "${S2[@]}" --flexRVscore AM --pgen "${IN}/exome/c
   --modelFile m --varianceRatio v --dryRun
 run s2_refuse_chr_name    fail bash 02_step2_SPAtests_variant_and_gene.sh --isSingularity "${SING}" --chr chr7 --sparseGRM "${GRM}" \
   --sparseGRMID "${GRMID}" --testType variant --pgen "${IN}/exome/chr7" --modelFile m --varianceRatio v --dryRun
+# pseudo-autosomal variants under their own code: --chr X must say it leaves them out; without them, silence
+mkdir -p "${OUT}/par"
+awk 'BEGIN {FS = OFS = "\t"} /^#/ {print; next} {$1 = (++n <= 20) ? "PAR1" : "X"; print}' "${IN}/exome/chr7.pvar" > "${OUT}/par/split.pvar"
+awk 'BEGIN {FS = OFS = "\t"} /^#/ {print; next} {$1 = "X"; print}' "${IN}/exome/chr7.pvar" > "${OUT}/par/merged.pvar"
+for v in split merged; do cp "${IN}/exome/chr7.pgen" "${OUT}/par/${v}.pgen"; cp "${IN}/exome/chr7.psam" "${OUT}/par/${v}.psam"; done
+S2X=(bash 02_step2_SPAtests_variant_and_gene.sh --isSingularity "${SING}" --sparseGRM "${GRM}" --sparseGRMID "${GRMID}" --testType variant --modelFile m --varianceRatio v --dryRun)
+run s2_par_split           ok   "${S2X[@]}" --chr X --pgen "${OUT}/par/split"
+run s2_par_merged          ok   "${S2X[@]}" --chr X --pgen "${OUT}/par/merged"
+run s2_par_itself          ok   "${S2X[@]}" --chr PAR1 --pgen "${OUT}/par/split"
 run s1_refuse_both_geno    fail "${S1[@]}" --traitType quantitative --phenoCol Q_pos --genotypePlink "${VR}" --genotypePgen "${VR}" --dryRun
 run s1_sex_mf_ok           ok   "${S1[@]}" --traitType quantitative --phenoFile "${IN}/pheno_mf.tsv" --phenoCol Q_f --sex F --genotypePlink "${VR}" --dryRun
 run s1_sex_mf_wrong        fail "${S1[@]}" --traitType quantitative --phenoFile "${IN}/pheno_mf.tsv" --phenoCol Q_f --sex M --genotypePlink "${VR}" --dryRun
@@ -119,6 +129,11 @@ awk -F'\t' -v OFS='\t' 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i; print; ne
   { if ($h["sex"] == 1) $h["Q_null"] = "NA"; print }' "${IN}/pheno.tsv" > "${OUT}/pheno_qnull_malesNA.tsv"
 awk -F'\t' -v OFS='\t' 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i; print; next }
   { $h["sex"] = ($h["sex"] == 0) ? 2 : 1; print }' "${IN}/pheno.tsv" > "${OUT}/pheno_plinksex.tsv"
+# the same codes spelled 2.0/1.0, as a file written from a float column has them
+awk -F'\t' -v OFS='\t' 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i; print; next }
+  { $h["sex"] = $h["sex"] ".0"; print }' "${OUT}/pheno_plinksex.tsv" > "${OUT}/pheno_floatsex.tsv"
+run s1_sex_float_code      ok   "${S1[@]}" --traitType quantitative --phenoFile "${OUT}/pheno_floatsex.tsv" --phenoCol Q_female --sex F --femaleCode 2.0 --maleCode 1.0 --genotypePlink "${VR}" --dryRun
+run s1_sex_float_int       ok   "${S1[@]}" --traitType quantitative --phenoFile "${OUT}/pheno_floatsex.tsv" --phenoCol Q_female --sex F --femaleCode 2 --maleCode 1 --genotypePlink "${VR}" --dryRun
 run s1_sex_code_absent     fail "${S1[@]}" --traitType quantitative --phenoFile "${OUT}/pheno_plinksex.tsv" --phenoCol Q_female --sex F --genotypePlink "${VR}" --dryRun
 run s1_sex_binary_ok       ok   "${S1[@]}" --traitType binary --phenoFile "${OUT}/pheno_bf.tsv" --phenoCol B_f --sex F --covarColList age,age2 --genotypePlink "${VR}" --dryRun
 run s1_sex_binary_flipped  fail "${S1[@]}" --traitType binary --phenoFile "${OUT}/pheno_bf.tsv" --phenoCol B_f --sex F --femaleCode 1 --maleCode 0 --covarColList age,age2 --genotypePlink "${VR}" --dryRun
@@ -141,6 +156,17 @@ run s1_refuse_covar_name   fail "${S1[@]}" --traitType quantitative --phenoCol Q
 run s1_refuse_empty_ids    fail "${S1[@]}" --traitType quantitative --phenoCol Q_pos --genotypePlink "${VR}" --sampleIDs "" --sampleIDCol IID --dryRun
 run s1_refuse_bad_relcut   fail "${S1[@]}" --traitType quantitative --phenoCol Q_pos --genotypePlink "${VR}" --relatednessCutoff 0 --dryRun
 run s1_relcut_dryrun       ok   "${S1[@]}" --traitType quantitative --phenoCol Q_pos --genotypePlink "${VR}" --relatednessCutoff 0.125 --dryRun
+
+# step 2's last act, on planted files: a cut one is refused (an old image exits 0 with it), a whole one compressed
+G="${OUT}/gz"; mkdir -p "${G}"
+FINISH=(bash -c 'source ./run_container.sh; check_complete "$1" && gzip_outputs "$1"' _)
+printf 'a\tb\tc\n1\t2\t3\n4\t5' > "${G}/cut_line.txt"
+printf 'a\tb\tc\n1\t2\t3\n4\t5\n' > "${G}/cut_row.txt"
+printf 'a\tb\tc\n1\t2\t3\n' | tee "${G}/cut_sidecar.txt" "${G}/rerun.txt" "${G}/rerun.txt.singleAssoc.txt" > /dev/null
+printf 'a\tb\tc\n1\t2' > "${G}/cut_sidecar.txt.singleAssoc.txt"; : > "${G}/cut_empty.txt"
+echo old > "${G}/rerun.txt.gz"; echo old > "${G}/rerun.txt.pooledTests.txt.gz"
+for c in cut_line cut_row cut_sidecar cut_empty; do run ${c} fail "${FINISH[@]}" "${G}/${c}.txt"; done
+run gz_rerun ok "${FINISH[@]}" "${G}/rerun.txt"
 
 echo "== step 0"
 run s0_plink ok bash 00_step0_VR_and_GRM.sh --isSingularity "${SING}" --geneticDataDirectory "${IN}/array" --geneticDataFormat plink \
@@ -184,6 +210,51 @@ run s1_sex_genetic_pgen    ok   "${S1[@]}" --traitType quantitative --phenoCol Q
 # males set NA in the file and no --sex (the same samples and values)
 run s1_Q_null_female ok   "${S1[@]}" --traitType quantitative --phenoCol Q_null --sex F --covarColList "age,age2,PC1,PC2,PC3,PC4" --genotypePlink "${VR}" --outputPrefix "${OUT}/Q_null_female"
 run s1_Q_null_malesNA ok  "${S1[@]}" --traitType quantitative --phenoFile "${OUT}/pheno_qnull_malesNA.tsv" --phenoCol Q_null --covarColList "age,age2,PC1,PC2,PC3,PC4" --genotypePlink "${VR}" --outputPrefix "${OUT}/Q_null_malesNA"
+
+# the same females under codes 2.0/1.0: the model must be Q_null_female's
+run s1_Q_null_floatsex ok "${S1[@]}" --traitType quantitative --phenoFile "${OUT}/pheno_floatsex.tsv" --phenoCol Q_null --sex F --femaleCode 2.0 --maleCode 1.0 --covarColList "age,age2,PC1,PC2,PC3,PC4" --genotypePlink "${VR}" --outputPrefix "${OUT}/Q_null_floatsex"
+# the PC check: the fixture's PCs pass (also as .csv), and each way of spoiling them is named. The spoiled files
+# change one PC each: PC2 capped at its 60th percentile, PC3 rounded and shifted off 0, PC4 constant
+python3 - "${IN}/pheno.tsv" "${OUT}" <<'PY'
+import csv, sys
+rows = list(csv.reader(open(sys.argv[1]), delimiter="\t")); head, body = rows[0], rows[1:]
+def write(name, column=None, change=None, delimiter="\t"):
+    with open("%s/%s" % (sys.argv[2], name), "w", newline="") as f:
+        w = csv.writer(f, delimiter=delimiter, lineterminator="\n"); w.writerow(head)
+        for r in body:
+            r = list(r)
+            if column: r[head.index(column)] = change(float(r[head.index(column)]))
+            w.writerow(r)
+top = sorted(float(r[head.index("PC2")]) for r in body)[int(0.6 * len(body))]
+write("pheno_pc.csv", delimiter=",")
+write("pheno_pc_capped.tsv", "PC2", lambda x: min(x, top))
+write("pheno_pc_coarse.tsv", "PC3", lambda x: round(x, 1) + 5)
+write("pheno_pc_constant.tsv", "PC4", lambda x: -0.0041)
+PY
+PCRUN=("${S1[@]}" --traitType quantitative --phenoCol Q_null --covarColList "age,age2,PC1,PC2,PC3,PC4" --genotypePlink "${VR}" --dryRun)
+run s1_pc_csv      ok "${PCRUN[@]}" --phenoFile "${OUT}/pheno_pc.csv"
+run s1_pc_capped   ok "${PCRUN[@]}" --phenoFile "${OUT}/pheno_pc_capped.tsv"
+run s1_pc_coarse   ok "${PCRUN[@]}" --phenoFile "${OUT}/pheno_pc_coarse.tsv"
+run s1_pc_constant ok "${PCRUN[@]}" --phenoFile "${OUT}/pheno_pc_constant.tsv"
+run s1_pc_none     ok "${S1[@]}" --traitType quantitative --phenoCol Q_null --covarColList age,age2 --genotypePlink "${VR}" --dryRun
+# from a folder that is neither the repository nor holds resources/, on absolute paths: inputs in one directory,
+# the phenotype file a link into a second (as Nextflow stages it), outputs in a third
+FAR=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/universal_saige_far.XXXXXX")" && pwd -P); trap 'rm -rf "${FAR}"' EXIT
+mkdir -p "${FAR}/cwd" "${FAR}/in" "${FAR}/real" "${FAR}/out"
+cp "${GRM}" "${FAR}/in/grm.mtx"; cp "${GRMID}" "${FAR}/in/grm.ids"; cp "${IN}/sample_ids.txt" "${FAR}/in/ids.txt"
+for x in bed bim fam; do cp "${VR}.${x}" "${FAR}/in/vr.${x}"; done
+for x in pgen pvar psam; do cp "${IN}/exome/chr7.${x}" "${FAR}/in/"; done
+cp "${IN}/group.chr7.txt" "${FAR}/in/group.txt"; cp "${IN}/pheno.tsv" "${FAR}/real/pheno.tsv"; ln -s ../real/pheno.tsv "${FAR}/in/pheno.tsv"
+ln -s "${FAR}/in/pheno.tsv" "${FAR}/cwd/staged.tsv"
+far () { local driver=$1; shift; ( cd "${FAR}/cwd" && bash "${REPO}/${driver}" --isSingularity "${SING}" "$@" ); }
+run far_s1 ok far 01_step1_fitNULLGLMM.sh --traitType quantitative --phenoCol Q_pos --covarColList "${COV}" --categCovarColList sex --phenoFile staged.tsv \
+  --sparseGRM "${FAR}/in/grm.mtx" --sparseGRMID "${FAR}/in/grm.ids" --sampleIDs "${FAR}/in/ids.txt" --genotypePlink "${FAR}/in/vr" --outputPrefix "${FAR}/out/Q_pos"
+run far_s2 ok far 02_step2_SPAtests_variant_and_gene.sh --chr 7 --testType group --pgen "${FAR}/in/chr7" --groupFile "${FAR}/in/group.txt" --annotations "${MASKS}" \
+  --modelFile "${FAR}/out/Q_pos.rda" --varianceRatio "${FAR}/out/Q_pos.varianceRatio.txt" --sparseGRM "${FAR}/in/grm.mtx" --sparseGRMID "${FAR}/in/grm.ids" \
+  --outputPrefix "${FAR}/out/Q_pos.group" --gzip FALSE
+run far_no_outdir fail far 01_step1_fitNULLGLMM.sh --traitType quantitative --phenoCol Q_pos --phenoFile staged.tsv --sparseGRM "${FAR}/in/grm.mtx" \
+  --sparseGRMID "${FAR}/in/grm.ids" --genotypePlink "${FAR}/in/vr" --outputPrefix "${FAR}/nowhere/Q_pos" --dryRun
+mkdir -p "${OUT}/far"; cp "${FAR}"/out/* "${OUT}/far/" 2>/dev/null; ls -A "${FAR}/cwd" > "${OUT}/far/cwd.list"
 
 echo "== step 0a (the Sigma check, before step 2)"
 # the pedigree GRM at 0.05 is positive definite (first-degree pairs only, no background): both traits pass;
@@ -258,24 +329,21 @@ wait
 echo "== step 3 (Nglmm)"
 run s3_nglmm ok bash 03_estimate_nGlmm.sh --isSingularity "${SING}" --contPhenos Q_pos --binaryPhenos "B_pos B_rare" --phenoFile "${IN}/pheno.tsv" \
   --covarList "${COV}" --sparseGRM "${GRM}" --sparseGRMID "${GRMID}" --outputFile "${OUT}/neff.csv"
-# inputs outside the working directory, by absolute path through SAIGE_EXTRA_MOUNTS:
-# the same Nglmm with the mount, "does not exist" without it
-EXT=$(mktemp -d "${TMPDIR:-/tmp}/universal_saige_e2e.XXXXXX"); trap 'rm -rf "${EXT}"' EXIT
+# inputs outside the working directory, by absolute path: the same Nglmm, with nothing in SAIGE_EXTRA_MOUNTS
+EXT=$(mktemp -d "${TMPDIR:-/tmp}/universal_saige_e2e.XXXXXX"); trap 'rm -rf "${EXT}" "${FAR}"' EXIT
 cp "${IN}/pheno.tsv" "${GRM}" "${GRMID}" "${EXT}/"
 S3X=(bash 03_estimate_nGlmm.sh --isSingularity "${SING}" --phenoFile "${EXT}/pheno.tsv" --covarList "${COV}"
      --sparseGRM "${EXT}/${GRM##*/}" --sparseGRMID "${EXT}/${GRMID##*/}")
-run s3_nglmm_extmount   ok   env SAIGE_EXTRA_MOUNTS="${EXT}" "${S3X[@]}" --contPhenos Q_pos --binaryPhenos "B_pos B_rare" \
+run s3_nglmm_extmount   ok   env SAIGE_EXTRA_MOUNTS= "${S3X[@]}" --contPhenos Q_pos --binaryPhenos "B_pos B_rare" \
   --outputFile "${OUT}/neff_extmount.csv"
-# Docker sees only what is mounted, but apptainer/singularity also binds /tmp and
-# the site's bind paths (apptainer.conf), where ${EXT} may well be: then the file
-# is reachable without the mount and the negative control cannot fail. Ask the
-# container itself, through run_container, and skip the control when it can see ${EXT}.
+# the control for that: the container does not see ${EXT} unless a driver mounts it. Skipped where apptainer binds
+# /tmp and the site's paths anyway; asked of the container itself, through run_container.
 if ( source ./run_container.sh; WD=$(pwd); SINGULARITY=${SING}; SAIGE_EXTRA_MOUNTS=; DRYRUN=false
      cmd="test -d ${EXT}"; run_container ) < /dev/null > /dev/null 2>&1; then
   echo "${EXT}" > "${OUT}/s3_nglmm_nomount.skipped"
   printf "%-28s skipped: the container sees %s without a mount\n" s3_nglmm_nomount "${EXT}"
 else
-  run s3_nglmm_nomount  fail env SAIGE_EXTRA_MOUNTS= "${S3X[@]}" --contPhenos Q_pos --outputFile "${OUT}/neff_nomount.csv"
+  run s3_nglmm_nomount  fail bash -c 'source ./run_container.sh; WD=$(pwd); SINGULARITY=$1; cmd="ls $2"; run_container' _ "${SING}" "${EXT}/pheno.tsv"
 fi
 run s3_refuse_bad_mount fail env SAIGE_EXTRA_MOUNTS=/nonexistent_universal_saige "${S3X[@]}" --contPhenos Q_pos \
   --outputFile "${OUT}/neff_badmount.csv" --dryRun

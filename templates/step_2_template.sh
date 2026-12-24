@@ -1,7 +1,6 @@
-# Note that because of how the containers are set up, the files passed must be
-# contained within the working directory. To change this, edit the
-# `run_container.sh` script which calls the docker/singularity container for
-# all steps.
+# Paths are relative to the folder this script is started from, or absolute; the
+# drivers mount what lies elsewhere. The folder an output prefix is in must
+# exist. Started from outside the repository, call the drivers by their path.
 #
 # GENOTYPES: PLINK 2 (.pgen/.pvar/.psam) is RECOMMENDED -- it is what the
 # All of Us runs used, it is smaller, and the SAIGE image reads it directly.
@@ -11,17 +10,18 @@
 
 # Which chromosome to analyse. Spell it as the .pvar/.bim does: if the first
 # column reads '20', pass 20, not chr20 (a mismatch is refused, showing the
-# file's spelling).
+# file's spelling). If the .pvar/.bim has PAR1/PAR2 codes, --chr X leaves those
+# variants out: run them as chromosomes of their own, with the X group file.
 chrom=["chr20"]
 
 # Plink 2 filename prefix of .pgen/.pvar/.psam for WES (or WGS restricted to
-# exons). Relative to, and contained in, the current working directory.
+# exons).
 pgen=["path/to/pgen/files"]
 # ... or the Plink 1 prefix of .bed/.bim/.fam, if that is what you have.
 plink=["path/to/plink/files"]
 
 # Model file and variance-ratio file from SAIGE step 1: ${out_step1}.rda and
-# ${out_step1}.varianceRatio.txt, relative to the current working directory.
+# ${out_step1}.varianceRatio.txt.
 model_file=["path/to/model/file"]
 variance_ratio=["path/to/varianceratio"]
 
@@ -69,7 +69,8 @@ relatedness_cutoff=0.05
 #   run 5  FlexRV on the random-score twin, synonymous variants: the control
 # Before any of them: bash 00a_sigma_check.sh on the GRM (the step 0 template's
 # last call) must have said 'positive definite'.
-# Results: <prefix>.txt, one row per gene, mask and max MAF. Columns include log10
+# Results: <prefix>.txt.gz, one row per gene, mask and max MAF (add '--gzip FALSE' to
+# keep them and their sidecars plain). Columns include log10
 # p-values (log10_Pvalue, ... : exact even where Pvalue reads 0) and nEff_Burden (the
 # effective number of carriers behind each burden test), right after SE_Burden. Add
 # '--log10P FALSE --nEff FALSE' to a call only if your downstream code reads columns
@@ -77,7 +78,7 @@ relatedness_cutoff=0.05
 
 # ---- run 1. SAIGE-GENE+ (SKAT-O): seven masks x three max MAFs ---------------
 # Also writes the per-variant results of every variant in the masks,
-# ${out_step2}.skato.txt.singleAssoc.txt.
+# ${out_step2}.skato.txt.singleAssoc.txt.gz.
 bash 02_step2_SPAtests_variant_and_gene.sh \
     --chr $chrom \
     --testType group \

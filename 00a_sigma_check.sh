@@ -21,7 +21,7 @@
 # block (up to --maxDenseComponent samples), hands the whole sparse Sigma to a
 # Cholesky once, and writes a small key/value report. Nothing N x N is formed.
 
-source ./run_container.sh
+source "$(dirname "${BASH_SOURCE[0]}")/run_container.sh"
 
 POSITIONAL_ARGS=()
 
@@ -99,8 +99,7 @@ while [[ $# -gt 0 ]]; do
   required:
     --sparseGRM: filename of the sparseGRM .mtx file (step 0's, or the KING-robust one).
     --sparseGRMID: filename of the sparseGRM ID file.
-    Each is relative to the current working directory, or an absolute path under it or under a directory listed,
-    colon-separated, in SAIGE_EXTRA_MOUNTS (bound read-only).
+    Each is relative to the current working directory, or an absolute path.
   optional:
     --relatednessCutoff (default: 0.05): the cutoff steps 1 and 2 use (the GRM is thinned to entries above it). Pass
       the value steps 0-2 used; the check describes the Sigma step 2 will build, so it must be the same.
@@ -156,13 +155,13 @@ if [[ ${MODEL_FILE} == "" ]]; then
   MODE_ARGS="--grmOnly"; WHAT="the GRM ${SPARSE_GRM_FILE}"
   if [[ ${MODEL_DIR} != "" ]]; then
     [[ -d ${MODEL_DIR} ]] || { echo "--modelDir ${MODEL_DIR} is not a directory" >&2; exit 1; }
-    MODE_ARGS="${MODE_ARGS} --modelDir=$( [[ ${MODEL_DIR} == /* ]] && echo "${MODEL_DIR}" || echo "${HOME}/${MODEL_DIR}" )"
+    MODE_ARGS="${MODE_ARGS} --modelDir=$(container_path "${MODEL_DIR}")"
     WHAT="the GRM ${SPARSE_GRM_FILE} and every model in ${MODEL_DIR}"
   fi
   [[ ${OUT_FILE} == "" ]] && OUT_FILE="${SPARSE_GRM_FILE}.sigma.tsv"
   [[ ${LABEL} == "" ]] && LABEL=$(basename "${SPARSE_GRM_FILE%.mtx}")
 else
-  MODE_ARGS="--modelFile=$( [[ ${MODEL_FILE} == /* ]] && echo "${MODEL_FILE}" || echo "${HOME}/${MODEL_FILE}" )"
+  MODE_ARGS="--modelFile=$(container_path "${MODEL_FILE}")"
   WHAT="${MODEL_FILE} on ${SPARSE_GRM_FILE}"
   [[ ${OUT_FILE} == "" ]] && OUT_FILE="${MODEL_FILE%.rda}.sigma.tsv"
   [[ ${LABEL} == "" ]] && LABEL=$(basename "${MODEL_FILE%.rda}")
@@ -172,10 +171,9 @@ check_relcutoff "${RELCUTOFF}"
 grm_density_check "${SPARSE_GRM_FILE}" "${RELCUTOFF}" || true   # its density, and a cutoff that differs from the GRM's
 check_container_env $SINGULARITY
 
-# relative paths are inside the working directory; an absolute path is used as
-# given, and must be under the working directory or a SAIGE_EXTRA_MOUNTS
-# directory (see run_container.sh)
-container_path () { [[ $1 == /* ]] && echo "$1" || echo "${HOME}/$1"; }
+# what lies outside the working directory (run_container.sh)
+mount_inputs "${SPARSE_GRM_FILE}" "${SPARSE_GRM_ID_FILE}" "${MODEL_FILE}" "${MODEL_DIR}"
+mount_outputs "${OUT_FILE}"
 
 log="${OUT_FILE}.log"
 cmd="aou_sigma_pd_check.R ${MODE_ARGS} \

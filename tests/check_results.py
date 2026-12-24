@@ -31,6 +31,7 @@ first run and derived from the simulation (N ~ 1,800 analysed):
     message on a planted fault, and stays silent on the real runs.
 """
 
+import gzip
 import json
 import math
 import os
@@ -80,7 +81,14 @@ def completed(name):
 
 
 def out(p):
-    return os.path.join(OUT, p)
+    """An output's path; its .gz when that is what is there (step 2 compresses by default)."""
+    p = os.path.join(OUT, p)
+    return p + ".gz" if os.path.exists(p + ".gz") and not os.path.exists(p) else p
+
+
+def readbytes(path):
+    with (gzip.open if path.endswith(".gz") else open)(path, "rb") as fh:
+        return fh.read()
 
 
 def log(name):
@@ -94,7 +102,7 @@ def table(path):
     """Rows of a whitespace-delimited file with a header, as dicts."""
     if not os.path.exists(path) or os.path.getsize(path) == 0:
         return None
-    with open(path) as fh:
+    with (gzip.open(path, "rt") if path.endswith(".gz") else open(path)) as fh:
         header = fh.readline().split()
         return [dict(zip(header, line.split())) for line in fh if line.strip()]
 
@@ -108,7 +116,7 @@ def fnum(x):
 
 def same_bytes(a, b):
     try:
-        return open(a, "rb").read() == open(b, "rb").read()
+        return readbytes(a) == readbytes(b)
     except OSError:
         return False
 
@@ -132,9 +140,9 @@ for name, (expect, rc, secs) in status.items():
     ok = (int(rc) == 0) == (expect == "ok")
     check("exit: " + name, ok, "exit %s (%ss)" % (rc, secs), "exit 0" if expect == "ok" else "non-zero")
 for name in ("s2_B_pos_variant", "s2_B_pos_group", "s3_nglmm", "s2_Q_null_group", "s2_Q_perm_group",
-             "s3_nglmm_extmount"):
+             "s3_nglmm_extmount", "s1_Q_null_floatsex", "far_s1", "far_s2", "far_no_outdir"):
     if name not in status:
-        check("exit: " + name, False, "never ran", "exit 0")
+        check("exit: " + name, False, "never ran", "a run")
 
 # ------------------------------------------------------------ refusal messages
 # The counts in the expected messages are recomputed from the run's own inputs, not
@@ -201,6 +209,11 @@ for name, text in [
     ("s2_flex_partial_mask_ok", "--flexRV_maxMAF=0.001"),
     ("s2_refuse_neff_value", "--nEff takes TRUE or FALSE, not 'maybe'"),
     ("s2_log10p_off", "--is_output_log10P=FALSE"),
+    ("s2_refuse_gzip_value", "--gzip takes TRUE or FALSE, not 'yes'"),
+    ("cut_line", "cut_line.txt ends in the middle of a line"),
+    ("cut_row", "the last row of tests/work/out/gz/cut_row.txt has 2 columns, the header 3"),
+    ("cut_sidecar", "cut_sidecar.txt.singleAssoc.txt ends in the middle of a line"),
+    ("cut_empty", "is missing or empty although SAIGE reported success"),
     ("s2_refuse_log10p_value", "--log10P takes TRUE or FALSE, not 'yes'"),
     ("s2_refuse_anno_labels", "on no variant in the group file: damaging_missense other_missense"),
     ("s2_refuse_lof_label", "on no variant in the group file: LoF"),
@@ -214,6 +227,11 @@ for name, text in [
     ("s1_sex_mf_wrong", "no sample with sex == M has a non-missing Q_f"),
     ("s1_sex_mixed", "More samples with a Q_null are of the sex being dropped (%d) than kept (%d)" % (n_dropped_f, n_kept_f)),
     ("s1_sex_code_absent", "is coded 0, which is not a value of the 'sex' column"),
+    ("s1_sex_float_code", "--FemaleOnly=TRUE --sexCol=sex --FemaleCode=2\n"),
+    ("s1_sex_float_int", "--FemaleOnly=TRUE --sexCol=sex --FemaleCode=2\n"),
+    ("s2_par_split", "holds pseudo-autosomal variants under their own chromosome code: PAR1 (20 variants)"),
+    ("s2_par_split", "--chr PAR1 --outputPrefix"),
+    ("far_no_outdir", "nowhere"),
     ("s1_sex_binary_flipped", "cases of B_f have sex == 0, the sex being dropped: the codes look flipped"),
     ("s1_sex_binary_both", "cases of B_pos have sex == 1, the sex being dropped"),
     ("s1_sex_genetic_flipped", "100.0% of samples disagree with their genetic sex"),
@@ -235,7 +253,7 @@ for name, text in [
     ("s1_refuse_empty_ids", "--sampleIDs needs a file; to use every sample, leave the flag out"),
     ("s1_refuse_bad_relcut", "--relatednessCutoff must be a number between 0 and 1"),
     ("s1_relcut_dryrun", "--relatednessCutoff 0.125"),
-    ("s3_nglmm_nomount", "does not exist"),
+    ("s3_nglmm_nomount", "No such file"),
     ("s3_refuse_bad_mount", "is not a directory"),
     ("grm_dense_005", "THE SPARSE GRM IS DENSE: 399.0 relatives per sample"),
     ("grm_relcut_mismatch", "built at --relatednessCutoff 0.05 and this step uses 0.125"),
@@ -244,14 +262,24 @@ for name, text in [
     ("s0_plink", grm_line(out("step0_relatednessCutoff_0.05_5000_randomMarkersUsed.sparseGRM.mtx"))),
     ("s0_relcut_0125", grm_line(out("step0_rc0125_relatednessCutoff_0.125_5000_randomMarkersUsed.sparseGRM.mtx"))),
     ("s1_Q_pos", "relatives per sample"),
+    ("s1_Q_pos", "PCs: PC1,PC2,PC3,PC4 vary, uncapped, and are centred"),
+    ("s1_pc_csv", "PCs: PC1,PC2,PC3,PC4 vary, uncapped, and are centred"),
+    ("s1_pc_capped", "as an outlier cap (winsorising) leaves them: PC2 (40%)"),
+    ("s1_pc_coarse", "as rounding leaves them: PC3\n"),
+    ("s1_pc_coarse", "not within this group: PC3\n"),
+    ("s1_pc_constant", "so it adjusts for nothing: PC4\n"),
+    ("s1_pc_none", "PCs: no covariate is named like one"),
 ]:
     if os.path.exists(out(name + ".skipped")):
         skip("message: " + name, "the container sees %s without a mount (apptainer binds /tmp and the "
-             "site's bind paths), so the run cannot fail; the SAIGE_EXTRA_MOUNTS check below then shows only "
+             "site's bind paths), so the run cannot fail; the absolute-path check below then shows only "
              "that binding a visible directory is harmless" % open(out(name + ".skipped")).read().strip())
         continue
     check("message: " + name, text in log(name), "found" if text in log(name) else "absent", repr(text))
 
+for name in ("s1_Q_pos", "s1_pc_csv", "s1_pc_none"):
+    check("no PC warning: " + name, "CHECK THE PCs" not in log(name),
+          "absent" if "CHECK THE PCs" not in log(name) else "PRESENT", "absent", runs=[name])
 # the dense-GRM banner: only where the GRM is dense at the cutoff in use
 for name in ("grm_relcut_mismatch", "s0_plink", "s0_relcut_0125", "s1_Q_pos"):
     check("no dense-GRM warning: " + name, "THE SPARSE GRM IS DENSE" not in log(name),
@@ -360,6 +388,23 @@ check("step1 --sex F: same samples as males NA", n_used("s1_Q_null_female") == n
 for name in ("s1_sex_numeric_ok", "s1_sex_binary_ok", "s1_Q_female", "s1_sex_genetic_pgen"):
     check("no sex-coding warning: " + name, "CHECK THE SEX CODING" not in log(name),
           "absent" if "CHECK THE SEX CODING" not in log(name) else "PRESENT", "absent", runs=[name])
+section("s1_Q_null_female", "s1_Q_null_floatsex")
+check("step1 --sex F: codes 2.0/1.0 give the 0/1 codes' fit (VR bytes)",
+      same_bytes(out("Q_null_female.varianceRatio.txt"), out("Q_null_floatsex.varianceRatio.txt")), "", "identical")
+for name in ("s2_par_merged", "s2_par_itself"):
+    seen = "pseudo-autosomal" in log(name)
+    check("no PAR warning: " + name, not seen, "PRESENT" if seen else "absent", "absent", runs=[name])
+
+# ------------------------------------------------------------ started from another folder
+section("s1_Q_pos", "far_s1")
+check("far: step 1 on absolute and linked paths == from the repository (VR bytes)",
+      same_bytes(out("Q_pos.varianceRatio.txt"), out("far/Q_pos.varianceRatio.txt")), "", "identical")
+section("s2_Q_pos_group", "far_s2")
+check("far: step 2 on absolute paths == from the repository (group results, bytes)",
+      same_bytes(out("Q_pos.group.txt"), out("far/Q_pos.group.txt")), "", "identical")
+section("far_s1", "far_s2")
+listing = open(out("far/cwd.list")).read().split() if os.path.exists(out("far/cwd.list")) else None
+check("far: nothing written to the folder it was started from", listing == ["staged.tsv"], listing, "staged.tsv alone")
 section("s1_Q_female", "s1_Q_null_female")
 for trait in ("Q_female", "Q_null_female"):
     left = [f for f in os.listdir(OUT) if f.startswith(trait + "_FemaleOnly")]
@@ -517,6 +562,35 @@ for trait in ("Q_null", "Q_perm"):
     check("step2 %s group: GENE_BURDEN not significant" % trait, p > 1e-3, "p %s" % fmt_p(p), "> 1e-3")
     pmin, n = null_gene_min(rows, set())
     check("step2 %s group: no gene below 1e-6" % trait, pmin > 1e-6, "min p %s over %d" % (fmt_p(pmin), n), "> 1e-6")
+
+# --gzip: every step-2 run at the default leaves .gz files and the .index, and nothing plain; far_s2 (--gzip FALSE)
+# leaves the same files plain; and the content is the same
+def s2_files(d, prefix):
+    return sorted(f[len(prefix):] for f in os.listdir(d) if f.startswith(prefix + ".txt"))
+
+
+section("s2_Q_pos_variant", "s2_Q_pos_group", "s2_Q_pos_flexrv", "s2_B_pos_group")
+for prefix in ("Q_pos.variant", "Q_pos.group", "Q_pos.flexrv_AM", "B_pos.group"):
+    fs = s2_files(OUT, prefix)
+    plain = [f for f in fs if not f.endswith(".gz") and f != ".txt.index"]
+    check("step2 %s: results and sidecars compressed" % prefix, ".txt.gz" in fs and not plain,
+          "%d .gz, plain: %s" % (sum(f.endswith(".gz") for f in fs), plain or "none"), ".txt.gz present, none plain")
+section("s2_Q_pos_group", "far_s2")
+gz, pl = s2_files(OUT, "Q_pos.group"), s2_files(os.path.join(OUT, "far"), "Q_pos.group")
+check("step2 --gzip FALSE: the same files, plain", [f[:-3] if f.endswith(".gz") else f for f in gz] == pl
+      and not any(f.endswith(".gz") for f in pl), "%d files" % len(pl), "%d, no .gz" % len(gz))
+for f in pl:
+    if f != ".txt.index":
+        check("step2 --gzip: Q_pos.group%s identical compressed and plain" % f,
+              same_bytes(out("Q_pos.group" + f), os.path.join(OUT, "far", "Q_pos.group" + f)), "", "identical")
+section("gz_rerun")
+left = s2_files(os.path.join(OUT, "gz"), "rerun")
+check("gzip: a rerun replaces its .gz and drops the last run's stale sidecar", left == [".txt.gz", ".txt.singleAssoc.txt.gz"],
+      left, "['.txt.gz', '.txt.singleAssoc.txt.gz']")
+for name in ("cut_line", "cut_row", "cut_sidecar", "cut_empty"):
+    left = s2_files(os.path.join(OUT, "gz"), name)
+    check("gzip: a cut file is refused and left plain: " + name, bool(left) and not any(f.endswith(".gz") for f in left),
+          left, "no .gz", runs=[name])
 
 section("s2_Q_pos_group", "s2_Q_pos_group_plink")
 for suffix in (".txt", ".txt.singleAssoc.txt"):
@@ -808,7 +882,7 @@ for trait in ("Q_pos", "B_pos", "B_rare"):
           "%.4f vs %.4f (N %d)" % (v, d, N[trait]), "equal to 1e-4")
 
 section("s3_nglmm", "s3_nglmm_extmount")
-check("step3: absolute paths through SAIGE_EXTRA_MOUNTS give the same csv (bytes)",
+check("step3: absolute paths outside the folder, no SAIGE_EXTRA_MOUNTS, give the same csv (bytes)",
       same_bytes(out("neff.csv"), out("neff_extmount.csv")), "", "identical")
 
 # ------------------------------------------------------------ report

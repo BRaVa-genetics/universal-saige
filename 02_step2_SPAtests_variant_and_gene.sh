@@ -8,7 +8,7 @@
 # The choices below are the ones the All of Us production runs used
 # (astheeggeggs/saige-slim, docs/state/aou-saige-parameters.md).
 
-source ./run_container.sh
+source "$(dirname "${BASH_SOURCE[0]}")/run_container.sh"
 
 POSITIONAL_ARGS=()
 
@@ -35,6 +35,7 @@ DRYRUN=false
 LOG10P="TRUE"
 NEFF="TRUE"
 SINGLE_IN_GROUP=""
+GZIP="TRUE"
 
 WD=$(pwd)
 HOME=$WD
@@ -154,6 +155,11 @@ while [[ $# -gt 0 ]]; do
       shift # past argument
       shift # past value
       ;;
+    --gzip)
+      GZIP="$2"
+      shift # past argument
+      shift # past value
+      ;;
     --singleInGroup)
       SINGLE_IN_GROUP="$2"
       shift # past argument
@@ -167,12 +173,12 @@ while [[ $# -gt 0 ]]; do
       echo "usage: 02_step2_SPAtests_variant_and_gene.sh
   required:
     --testType: type of test {variant,group}.
-    --pgen: plink 2 filename prefix of pgen/pvar/psam files (RECOMMENDED). This must be relative to, and contained within, the current working directory.
+    --pgen: plink 2 filename prefix of pgen/pvar/psam files (RECOMMENDED). This is relative to the current working directory, or an absolute path.
     -p,--plink: plink 1 filename prefix of bim/bed/fam files, the alternative to --pgen.
-    --modelFile: filename of the model file output from step 1. This must be relative to, and contained within, the current working directory.
-    --varianceRatio: filename of the varianceRatio file output from step 1. This must be relative to, and contained within, the current working directory.
-    --sparseGRM: filename of the sparseGRM .mtx file. This must be relative to, and contained within, the current working directory.
-    --sparseGRMID: filename of the sparseGRM ID file. This must be relative to, and contained within, the current working directory.
+    --modelFile: filename of the model file output from step 1. This is relative to the current working directory, or an absolute path.
+    --varianceRatio: filename of the varianceRatio file output from step 1. This is relative to the current working directory, or an absolute path.
+    --sparseGRM: filename of the sparseGRM .mtx file. This is relative to the current working directory, or an absolute path.
+    --sparseGRMID: filename of the sparseGRM ID file. This is relative to the current working directory, or an absolute path.
     --chr: chromosome to test (spelled as in the .pvar/.bim, e.g. chr20 or 20; a spelling the file does not use is refused).
   optional:
     -o,--outputPrefix: output prefix of the SAIGE step 2 output. The results are <prefix>.txt; group tests also write
@@ -187,7 +193,7 @@ while [[ $# -gt 0 ]]; do
       positive or fell below half the no-GRM variance; they report the no-GRM variance instead; LEDGER #183).
       Each only when there is something to report; see the README.
     -s,--isSingularity (default: false): is singularity (or apptainer) available? If not, it is assumed that docker is available.
-    -g,--groupFile: required if group test is selected. Filename of the annotation file used for group tests. This must be relative to, and contained within, the current working directory.
+    -g,--groupFile: required if group test is selected. Filename of the annotation file used for group tests. This is relative to the current working directory, or an absolute path.
     --annotations: required if group test is selected. Comma separated list of annotation masks to test (':' joins labels INTO one mask, ',' separates masks). Please use
       'pLoF,damaging_missense,pLoF:damaging_missense,pLoF:damaging_missense:spliceai2_gt040,synonymous,other_missense,pLoF:damaging_missense:spliceai2_gt040:other_missense:synonymous'
       on the October 2026 BRaVa group files, or on older BRaVa files (other label names)
@@ -206,6 +212,9 @@ while [[ $# -gt 0 ]]; do
     --singleInGroup (default: TRUE for SAIGE-GENE+, FALSE for FlexRV): write the per-variant results file
       <prefix>.txt.singleAssoc.txt. Off for FlexRV and for the am_moderate run, as in All of Us: their variants are in
       the main SAIGE-GENE+ run's file already, and on FlexRV it is most of the run time.
+    --gzip (default: TRUE): compress the results and every sidecar when the run is done: <prefix>.txt.gz,
+      <prefix>.txt.<name>.txt.gz. The small <prefix>.txt.index stays plain. Either way the run fails if a file was cut
+      short, e.g. by a full disk.
     --dryRun: print the SAIGE command instead of running it.
   FlexRV (Schwartzentruber et al. 2025; a group test, burden statistic, 16 score x up to 12 MAF transforms per gene):
     --flexRVscore NAME: run FlexRV on the group file's 'score:NAME' line, which every region must have, or the run is
@@ -244,7 +253,7 @@ if [[ ${VCF} != "" ]]; then
   exit 1
 fi
 
-for f in "--log10P:${LOG10P}" "--nEff:${NEFF}" "--singleInGroup:${SINGLE_IN_GROUP:-TRUE}"; do
+for f in "--log10P:${LOG10P}" "--nEff:${NEFF}" "--singleInGroup:${SINGLE_IN_GROUP:-TRUE}" "--gzip:${GZIP}"; do
   if [[ ${f#*:} != "TRUE" && ${f#*:} != "FALSE" ]]; then
     echo "${f%%:*} takes TRUE or FALSE, not '${f#*:}'"
     exit 1
@@ -408,8 +417,25 @@ if [[ -r ${varfile} ]] && ! awk -v c="${CHR}" '!/^#/ && $1 == c { found = 1; exi
   exit 1
 fi
 
+# Pseudo-autosomal variants under their own code (plink2 --split-par: PAR1/PAR2; plink 1.9: XY or 25) are not
+# on --chr X, so genes there (SHOX, CSF2RA, IL3RA, ASMT, ...) would get no result and no word about it.
+if [[ ${CHR} =~ ^(chr)?(X|23)$ && -r ${varfile} ]]; then
+  par=$(awk '!/^#/ && $1 ~ /^(chr)?(PAR1|PAR2|XY|25)$/ { n[$1]++ } END { for (c in n) printf " %s (%d variants)", c, n[c] }' "${varfile}")
+  if [[ -n ${par} ]]; then
+    {
+      echo "################################################################################"
+      echo "WARNING: ${varfile} holds pseudo-autosomal variants under their own chromosome code:${par}."
+      echo "  --chr ${CHR} does NOT test them. Run step 2 again for each code, same files, its own output prefix:"
+      for c in ${par}; do [[ ${c} =~ ^(chr)?(PAR1|PAR2|XY|25)$ ]] && echo "    --chr ${c} --outputPrefix <prefix>.${c}"; done
+      echo "  Both sexes are diploid there, so it is tested like an autosome. (Group tests need a SAIGE image"
+      echo "  later than 1.5.2-dev-913d9ee9: that one stops at the first 100 genes with no variant on the code.)"
+      echo "################################################################################"
+    } >&2
+  fi
+fi
+
 if [[ $SUBSAMPLES != "" ]]; then
-  SUBSAMPLES="${HOME}/${SUBSAMPLES}"
+  SUBSAMPLES="$(container_path "${SUBSAMPLES}")"
 fi
 
 if [[ $OUT = "out" ]]; then
@@ -433,6 +459,7 @@ echo "FLEXRV            = ${FLEXRV_SCORE:-off}${FLEXRV_SCORE:+ (maxMAF ${FLEXRV_
 echo "LOG10P            = ${LOG10P}"
 echo "NEFF              = ${NEFF}"
 echo "SINGLE_IN_GROUP   = ${SINGLE_IN_GROUP}"
+echo "GZIP              = ${GZIP}"
 
 # For debugging
 set -eo pipefail
@@ -448,7 +475,7 @@ if [[ "$TESTTYPE" = "variant" ]]; then
 else
   echo "gene testing"
   min_mac="0.5"
-  GROUPFILE="${HOME}/${GROUPFILE}"
+  GROUPFILE="$(container_path "${GROUPFILE}")"
   # log10 p-value columns (saige-slim image b5456dee and later; on by default since 2026-10-16, as in the AoU runs):
   # p-values past the double floor are estimated, not printed as 0 (AoU: GPT for ALT, ~1e-146 on its own and
   # beyond the floor in the pooled row)
@@ -462,11 +489,17 @@ else
   fi
 fi
 
+geno=$(container_path "${PGEN:-${PLINK}}")
 if [[ ${PGEN} != "" ]]; then
-  GENO_ARGS="--pgenFile=${HOME}/${PGEN}.pgen --pvarFile=${HOME}/${PGEN}.pvar --psamFile=${HOME}/${PGEN}.psam"
+  GENO_ARGS="--pgenFile=${geno}.pgen --pvarFile=${geno}.pvar --psamFile=${geno}.psam"
+  mount_inputs "${geno}".{pgen,pvar,psam}
 else
-  GENO_ARGS="--bedFile=${HOME}/${PLINK}.bed --bimFile=${HOME}/${PLINK}.bim --famFile=${HOME}/${PLINK}.fam"
+  GENO_ARGS="--bedFile=${geno}.bed --bimFile=${geno}.bim --famFile=${geno}.fam"
+  mount_inputs "${geno}".{bed,bim,fam}
 fi
+# what else lies outside the working directory (run_container.sh)
+mount_inputs "${MODELFILE}" "${VARIANCERATIO}" "${SPARSEGRM}" "${SPARSEGRMID}" "${GROUPFILE}" "${SUBSAMPLES}"
+mount_outputs "${OUT}"
 
 # Firth off and fastTest off are the All of Us production choices: fastTest is
 # a two-stage screen on the variant path and inert on the region path, and
@@ -478,17 +511,21 @@ cmd="step2_SPAtests.R \
         --chrom=${CHR} \
         --minMAF=0 \
         --minMAC=${min_mac} \
-        --GMMATmodelFile=${HOME}/${MODELFILE} \
-        --varianceRatioFile=${HOME}/${VARIANCERATIO} \
-        --sparseGRMFile=${HOME}/${SPARSEGRM} \
-        --sparseGRMSampleIDFile=${HOME}/${SPARSEGRMID} \
+        --GMMATmodelFile=$(container_path "${MODELFILE}") \
+        --varianceRatioFile=$(container_path "${VARIANCERATIO}") \
+        --sparseGRMFile=$(container_path "${SPARSEGRM}") \
+        --sparseGRMSampleIDFile=$(container_path "${SPARSEGRMID}") \
         --relatednessCutoff=${RELCUTOFF} \
         --LOCO=FALSE \
         --is_Firth_beta=FALSE \
         --is_fastTest=FALSE \
         --is_output_moreDetails=TRUE \
-        --SAIGEOutputFile=${HOME}/${OUT}.txt"
+        --SAIGEOutputFile=$(container_path "${OUT}").txt"
 [[ ${SUBSAMPLES} != "" ]] && cmd="${cmd} --subSampleFile=${SUBSAMPLES}"
 [[ ${CONDITION}  != "" ]] && cmd="${cmd} --condition=${CONDITION}"
 
 run_container
+[[ ${DRYRUN} = true ]] && exit 0
+
+check_complete "${OUT}.txt"
+if [[ ${GZIP} = TRUE ]]; then gzip_outputs "${OUT}.txt"; fi
